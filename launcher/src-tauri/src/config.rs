@@ -878,7 +878,7 @@ fn console_supported(value: &str) -> bool {
     matches!(value, "series-x" | "series-s")
 }
 
-fn resolution_supported(value: &str) -> bool {
+pub(crate) fn resolution_supported(value: &str) -> bool {
     value == DEFAULT
         || SETTINGS
             .iter()

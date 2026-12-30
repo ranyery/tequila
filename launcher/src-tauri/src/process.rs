@@ -1165,9 +1165,15 @@ fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> 
             clean_xemfg();
         }
     }
-    if launch.resolution != DEFAULT {
+    // "Auto (Desktop)" is the screen's size. Left unset, the game takes its console's (3840x2160 on Series X).
+    let resolution = if launch.resolution != DEFAULT {
+        Some(launch.resolution.clone())
+    } else {
+        crate::hardware::auto_resolution(launch, crate::hardware::chosen_display(launch))
+    };
+    if let Some(size) = resolution {
         let resolution = SETTINGS.iter().find(|def| def.key == "resolution").unwrap();
-        child.env(resolution.env.unwrap(), &launch.resolution);
+        child.env(resolution.env.unwrap(), size);
     }
     if launch.dlss_preset != DEFAULT {
         child.env("LARP_DLSS_PRESET", &launch.dlss_preset);

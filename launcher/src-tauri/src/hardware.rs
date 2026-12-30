@@ -231,6 +231,31 @@ fn enumerate_monitors() -> Vec<MonitorInfo> {
     Vec::new()
 }
 
+/// The picture's size on a console, which the game takes when nobody names one.
+fn console_size(console: &str) -> (u32, u32) {
+    if console == "series-x" { (3840, 2160) } else { (1920, 1080) }
+}
+
+/// The screen the game comes on: the one chosen for Native, or else the primary one.
+pub(crate) fn chosen_display(opt: &crate::LaunchOptions) -> Option<(u32, u32)> {
+    let numbered = (opt.engine == crate::config::ENGINE_NATIVE)
+        .then(|| opt.display.parse::<usize>().ok())
+        .flatten()
+        .and_then(|index| enumerate_monitors().into_iter().find(|m| m.index == index));
+    numbered.map(|m| (m.width, m.height)).or_else(primary_display)
+}
+
+/// What Resolution "Auto (Desktop)" comes to on a screen of the size `display`. `None` leaves it to the game: a size was
+/// chosen, VI-Ultrawide asks the screen itself (and has options of its own), no such size can be chosen, or the screen has
+/// more pixels than the console's picture. So Auto never costs more than the game's own size.
+pub(crate) fn auto_resolution(opt: &crate::LaunchOptions, display: Option<(u32, u32)>) -> Option<String> {
+    let (w, h) = display.filter(|_| opt.resolution == crate::settings::DEFAULT && !opt.ultrawide)?;
+    let own = console_size(&opt.console);
+    let pixels = |(w, h): (u32, u32)| u64::from(w) * u64::from(h);
+    let size = format!("{w}x{h}");
+    (w >= h && pixels((w, h)) <= pixels(own) && crate::config::resolution_supported(&size)).then_some(size)
+}
+
 pub(crate) fn output_size(opt: &crate::LaunchOptions, display: Option<(u32, u32)>) -> String {
     if opt.resolution != crate::settings::DEFAULT {
         return opt.resolution.clone();
@@ -238,13 +263,10 @@ pub(crate) fn output_size(opt: &crate::LaunchOptions, display: Option<(u32, u32)
     if let Some((w @ 640..=7680, h @ 360..=4320)) = display.filter(|_| opt.ultrawide) {
         return format!("{w}x{h}");
     }
-    // Tequila leaves Auto unset on both consoles, without a preset clamp.
-    if opt.console == "series-x" {
-        "3840x2160"
-    } else {
-        "1920x1080"
-    }
-    .into()
+    auto_resolution(opt, display).unwrap_or_else(|| {
+        let (w, h) = console_size(&opt.console);
+        format!("{w}x{h}")
+    })
 }
 
 fn finish(
@@ -382,7 +404,8 @@ fn auto_ultrawide_budgets_native_pixels_and_preserves_explicit_modes() {
             assert_eq!(output_size(&cfg.launch, None), fallback);
             assert_eq!(output_size(&cfg.launch, Some((7681, 2160))), fallback);
             cfg.launch.ultrawide = false;
-            assert_eq!(output_size(&cfg.launch, display), fallback);
+            let fits = console == "series-x" && (w, h) != (5120, 2160);
+            assert_eq!(output_size(&cfg.launch, display), if fits { native.as_str() } else { fallback });
             cfg.launch.resolution = native;
             assert_eq!(auto, budget::estimate(&hw, &cfg, &values));
             cfg.launch.ultrawide = true;
@@ -391,6 +414,29 @@ fn auto_ultrawide_budgets_native_pixels_and_preserves_explicit_modes() {
             assert_ne!(auto, budget::estimate(&hw, &cfg, &values));
         }
     }
+}
+
+#[test]
+fn auto_is_the_screens_size_and_never_more_than_the_consoles() {
+    let mut opt = crate::LaunchOptions { console: "series-x".into(), ..Default::default() };
+    let auto = |opt: &crate::LaunchOptions, w, h| auto_resolution(opt, Some((w, h)));
+    for (w, h) in [(1280, 720), (1920, 1080), (1920, 1200), (2560, 1440), (2560, 1600), (3440, 1440), (3840, 2160)] {
+        assert_eq!(auto(&opt, w, h), Some(format!("{w}x{h}")));
+    }
+    // More pixels than the console's picture, upright, or a size nobody could choose.
+    for (w, h) in [(5120, 2160), (5120, 2880), (7680, 4320), (1440, 2560), (1367, 768), (320, 200), (0, 0)] {
+        assert_eq!(auto(&opt, w, h), None, "{w}x{h}");
+    }
+    assert_eq!(auto_resolution(&opt, None), None);
+    opt.console = "series-s".into();
+    assert_eq!(auto(&opt, 1920, 1080), Some("1920x1080".into()));
+    assert_eq!(auto(&opt, 2560, 1440), None);
+    opt.console = "series-x".into();
+    opt.ultrawide = true;
+    assert_eq!(auto(&opt, 2560, 1440), None);
+    opt.ultrawide = false;
+    opt.resolution = "1920x1080".into();
+    assert_eq!(auto(&opt, 2560, 1440), None);
 }
 
 #[test]
