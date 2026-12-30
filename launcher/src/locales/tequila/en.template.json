@@ -632,7 +632,7 @@
   "Hides the \"Compiling pipelines\" bar at the top of the screen. The pipelines are still made in the background.": "",
   "Higher quality renders more native pixels; Performance gives more FPS. Native / DLAA renders at full resolution for the best image (Series X only, needs the most VRAM).": "",
   "Higher quality renders more native pixels; Performance gives more FPS. Native / DLAA renders at full resolution for the best image (needs the most VRAM; Series S draws it with DLSS up to 2560x1440).": "",
-  "Highest number of frames shown per second, generated ones included. With 60 and 2× Frame Generation the game draws 30; where nothing is generated, as on the map, it draws up to 60. Auto stays just below your screen's refresh rate, for G-SYNC and FreeSync. The frame rate setting above still limits the game's own frames: with RivaTuner or another limiter, pick 240 there and leave this off. From the next start.": "",
+  "Highest number of frames shown per second, generated ones included. With 60 and 2× Frame Generation the game draws 30; where nothing is generated, as on the map, it draws up to 60. Auto stays just below your screen's refresh rate, for G-SYNC and FreeSync. The frame rate setting above still limits the game's own frames: with RivaTuner or another limiter, pick 240 there and leave this off. The field takes any whole number from 10 to 1000. From the next start.": "",
   "Highest texture quality of people's props.": "",
   "Highest texture quality of people.": "",
   "Highest texture quality of vehicles.": "",

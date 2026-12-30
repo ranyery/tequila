@@ -30,6 +30,12 @@ pub const FG_CAMERA_PROJECTION: &str = "projection";
 /// screen's refresh, or so many a second.
 pub const FRAME_CAP_OFF: &str = "off";
 pub const FRAME_CAPS: [&str; 10] = [FRAME_CAP_OFF, "auto", "30", "60", "90", "120", "144", "165", "180", "240"];
+
+/// One of [`FRAME_CAPS`], or a whole number of the player's own: both engines take any rate from 10 to 1000.
+fn frame_cap_supported(value: &str) -> bool {
+    let own = value.parse::<u32>().is_ok_and(|rate| (10..=1000).contains(&rate) && rate.to_string() == value);
+    own || FRAME_CAPS.contains(&value)
+}
 /// The engines of the DLSS INT8 package's frame generation, in the words `LARP_DLSS_INT8_FG_ENGINE` takes.
 pub const FG_ENGINE_DLSS: &str = "dlss";
 pub const FG_ENGINE_XESS: &str = "xess";
@@ -201,7 +207,7 @@ pub struct LaunchOptions {
     pub optiscaler_xefg_multiplier: u32,
     /// [`FG_CAMERA_REAL`] or [`FG_CAMERA_PROJECTION`]. Missing in files from before 0.7.0: real.
     pub fg_camera: String,
-    /// One of [`FRAME_CAPS`]. Missing in files from before 0.8.2-rc5: off.
+    /// One of [`FRAME_CAPS`], or a whole number from 10 to 1000. Missing in files from before 0.8.2-rc5: off.
     pub frame_cap: String,
     /// The Debug tab's text ([`crate::debug_vars`]), one variable to a line.
     pub debug_vars: String,
@@ -746,7 +752,7 @@ impl Config {
         if !fg_camera_supported(&launch.fg_camera) {
             launch.fg_camera = defaults.fg_camera;
         }
-        if !FRAME_CAPS.contains(&launch.frame_cap.as_str()) {
+        if !frame_cap_supported(&launch.frame_cap) {
             launch.frame_cap = defaults.frame_cap;
         }
         if !TROPHY_SIZES.contains(&launch.trophy_size.as_str()) {
@@ -811,7 +817,7 @@ impl Config {
             "Choose a supported CPU profile"
         );
         ensure!(fg_camera_supported(&options.fg_camera), "Choose a supported Frame Generation camera");
-        ensure!(FRAME_CAPS.contains(&options.frame_cap.as_str()), "Choose a supported total FPS cap");
+        ensure!(frame_cap_supported(&options.frame_cap), "Choose a supported total FPS cap");
         ensure!(pad_chord(&options.pad_menu_chord).is_some(), "Choose controller buttons for the menu combination");
         ensure!(
             TROPHY_SIZES.contains(&options.trophy_size.as_str())
@@ -1531,14 +1537,16 @@ mod tests {
         // An older file has no frameCap.
         let mut config: Config = serde_json::from_str(r#"{"launch":{"useMfgUnlocker":true}}"#).unwrap();
         assert_eq!(config.launch.frame_cap, FRAME_CAP_OFF);
-        for cap in FRAME_CAPS {
+        for cap in FRAME_CAPS.into_iter().chain(["10", "33", "35", "50", "115", "1000"]) {
             config.launch.frame_cap = cap.into();
             config.validate().unwrap();
             let saved = serde_json::to_string(&config).unwrap();
             assert_eq!(serde_json::from_str::<Config>(&saved).unwrap().launch.frame_cap, cap, "{saved}");
         }
-        config.launch.frame_cap = "5".into();
-        assert_eq!(config.validate().unwrap_err().to_string(), "Choose a supported total FPS cap");
+        for no in ["5", "9", "1001", "33.5", "033", "+33", " 33", "-35", "fast", ""] {
+            config.launch.frame_cap = no.into();
+            assert_eq!(config.validate().unwrap_err().to_string(), "Choose a supported total FPS cap", "{no:?}");
+        }
     }
 
     #[test]

@@ -2462,6 +2462,18 @@ function renderLaunchFieldRow(field: LaunchFieldMeta): string {
       dim.disabled,
     )
     if (field.key === 'console') controlHtml = `<div class="console-pair">${controlHtml}${renderPs5ProPills()}</div>`
+    if (field.key === 'frameCap') {
+      // A number of the player's own, beside the usual ones.
+      const own = field.choices.some(([v]) => v === val) ? '' : String(val)
+      controlHtml = `
+        <div class="resolution-control-stack">
+          ${controlHtml}
+          <div class="custom-res-inline">
+            <input id="${id}" class="input custom-res-input" type="number" data-option="frameCap" value="${esc(own)}"
+              min="10" max="1000" step="1" placeholder="10–1000" aria-label="${esc(field.label)}"${dim.disabled ? ' disabled' : ''}>
+          </div>
+        </div>`
+    }
   } else if (field.control === 'select' && field.choices) {
     cellClass += ' wide'
     controlHtml = `
@@ -5267,6 +5279,9 @@ function handleLaunchInput(target: HTMLInputElement | HTMLSelectElement, key: ke
       setNotice('Choose stable, auto-soft, auto, off or a finite numeric offset.', true)
       return
     }
+  } else if (key === 'frameCap') {
+    // (Words and numbers are both text there. An emptied field is no cap.)
+    value = target.value === '' ? 'off' : String(Number(target.value))
   } else if (target instanceof HTMLInputElement) {
     if (target.type === 'checkbox') value = field?.words ? field.words[target.checked ? 1 : 0] : target.checked
     else if (target.type === 'number') value = target.value === '' ? null : target.valueAsNumber
