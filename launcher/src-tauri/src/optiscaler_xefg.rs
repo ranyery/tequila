@@ -11,6 +11,10 @@
 //! Every file written by Tequila is recorded in the marker file. Player-owned `dxgi.dll`, `OptiScaler.ini`, or
 //! `OptiScaler\` files are never overwritten or deleted. Turning this mode off removes every marked file and any
 //! subdirectories left empty.
+//!
+//! `OptiScaler.ini` is shared with the player: OptiScaler's own menu (Insert, "Save ini") writes it too. The keys of
+//! [`render_ini`] are Tequila's and get its values at every start; all else in the file stays ([`merge_ini`]). When the
+//! mode is turned off, a file with anything of the player's is kept as `OptiScaler.saved.ini`, and is back with the mode.
 
 use std::{
     fs,
@@ -23,6 +27,8 @@ use tempfile::NamedTempFile;
 
 pub const PROXY_DLL: &str = "dxgi.dll";
 pub const CONFIG_FILE: &str = "OptiScaler.ini";
+/// Where the player's settings wait while the mode is off.
+pub const SAVED_CONFIG: &str = "OptiScaler.saved.ini";
 pub const OPTI_FOLDER: &str = "OptiScaler";
 pub const MARKER_NAME: &str = ".tequila-optiscaler-xefg.txt";
 pub const MARKER_HEADER: &str = "# TEQUILA-OPTISCALER-XEFG v1";
@@ -142,6 +148,142 @@ pub fn render_ini(multiplier: u32, dlss_rel: &str) -> String {
         "",
     ]
     .join("\r\n")
+}
+
+/// A line without the byte order mark a file can begin with (three characters here, see [`read_ini`]).
+fn bare(line: &str) -> &str {
+    line.trim_start_matches("\u{EF}\u{BB}\u{BF}").trim()
+}
+
+/// A line's key and value. None: a section, a comment or nothing. (OptiScaler's reader has no comments behind a value.)
+fn entry(line: &str) -> Option<(&str, &str)> {
+    let line = bare(line);
+    if line.starts_with([';', '#', '[']) {
+        return None;
+    }
+    line.split_once('=').map(|(key, value)| (key.trim(), value.trim()))
+}
+
+fn section(line: &str) -> Option<&str> {
+    bare(line).strip_prefix('[')?.split_once(']').map(|(name, _)| name.trim())
+}
+
+/// Every entry of an ini file with its section.
+fn entries(text: &str) -> Vec<(&str, &str, &str)> {
+    let mut at = "";
+    let mut all = Vec::new();
+    for line in text.lines() {
+        if let Some(name) = section(line) {
+            at = name;
+        } else if let Some((key, value)) = entry(line) {
+            all.push((at, key, value));
+        }
+    }
+    all
+}
+
+/// `current` with the entries of `ours` in it: a value that differs is replaced where it stands, an entry that is not
+/// there goes to the end of its section. Other keys, sections, comments, the order and the line ends stay.
+///
+/// With OptiScaler's Dynamic MFG on (`[DLSSG] OverrideForceDMFG=true`) the player's `[DLSSG] OverrideInterpolationCount`
+/// stays as well: the count is OptiScaler's to choose then, and `auto` is what its menu wants there.
+fn merge_ini(current: &str, ours: &str) -> String {
+    let same = |a: &str, b: &str| a.eq_ignore_ascii_case(b);
+    let eol = if current.contains('\n') && !current.contains("\r\n") { "\n" } else { "\r\n" };
+    let dynamic = entries(current)
+        .iter()
+        .rfind(|(at, key, _)| same(at, "DLSSG") && same(key, "OverrideForceDMFG"))
+        .is_some_and(|(_, _, value)| same(value, "true") || *value == "1");
+    let wanted = entries(ours);
+    let mut there = vec![false; wanted.len()];
+    let mut lines: Vec<String> = current.split_inclusive('\n').map(str::to_owned).collect();
+    // Each section, and the place behind its last line that is not empty.
+    let mut ends: Vec<(String, usize)> = Vec::new();
+    let mut at = String::new();
+    for (i, line) in lines.iter_mut().enumerate() {
+        if let Some(name) = section(line) {
+            at = name.to_owned();
+            ends.push((at.clone(), i + 1));
+        } else if let (false, Some(end)) = (line.trim().is_empty(), ends.last_mut()) {
+            end.1 = i + 1;
+        }
+        let Some((key, value)) = entry(line) else { continue };
+        let Some(n) = wanted.iter().position(|(section, name, _)| same(section, &at) && same(name, key)) else { continue };
+        there[n] = true;
+        let players = dynamic && same(&at, "DLSSG") && same(key, "OverrideInterpolationCount");
+        if players || same(value, wanted[n].2) {
+            continue;
+        }
+        let from = line.find('=').expect("an entry has one") + 1;
+        let from = from + line[from..].len() - line[from..].trim_start_matches([' ', '\t']).len();
+        let end = line.trim_end_matches(['\r', '\n']).len();
+        *line = format!("{}{}{}", &line[..from], wanted[n].2, &line[end..]);
+    }
+    let missing = |name: &str| {
+        let lacks = wanted.iter().zip(&there).filter(|((section, ..), there)| !**there && same(section, name));
+        lacks.map(|((_, key, value), _)| format!("{key}={value}{eol}")).collect::<String>()
+    };
+    if let Some(last) = lines.last_mut().filter(|line| !line.ends_with('\n')) {
+        last.push_str(eol);
+    }
+    let mut new = Vec::new();
+    for (name, ..) in &wanted {
+        if new.contains(name) {
+            continue;
+        }
+        new.push(*name);
+        let add = missing(name);
+        if add.is_empty() {
+            continue;
+        }
+        if let Some(i) = ends.iter().position(|(section, _)| same(section, name)) {
+            // (Behind the line, so that the places of the others stay right.)
+            lines[ends[i].1 - 1].push_str(&add);
+        } else {
+            let gap = if lines.last().is_none_or(|line| line.trim().is_empty()) { "" } else { eol };
+            lines.push(format!("{gap}[{name}]{eol}{add}"));
+        }
+    }
+    lines.concat()
+}
+
+/// Whether `text` is as Tequila writes it, with nothing of the player's.
+fn untouched(text: &str) -> bool {
+    (MIN_MULTIPLIER..=MAX_MULTIPLIER).any(|n| [".\\dlss", "..\\dlss"].iter().any(|dlss| text == render_ini(n, dlss)))
+}
+
+/// The settings file in `target_dir`, a character for each byte: a player's path in the PC's own code page is not
+/// UTF-8 and has to stay as it is. None: there is none.
+fn read_ini(path: &Path) -> Result<Option<String>> {
+    match fs::read(path) {
+        Ok(bytes) => Ok(Some(bytes.into_iter().map(char::from).collect())),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error).with_context(|| format!("Reading {}", path.display())),
+    }
+}
+
+/// `OptiScaler.ini` has Tequila's values, and keeps what else the player has in it.
+fn update_ini(target_dir: &Path, multiplier: u32) -> Result<()> {
+    let (path, saved) = (target_dir.join(CONFIG_FILE), target_dir.join(SAVED_CONFIG));
+    if !path.exists() && saved.is_file() {
+        fs::rename(&saved, &path).with_context(|| format!("Restoring {}", path.display()))?;
+    }
+    let ours = render_ini(multiplier, dlss_rel_path(target_dir));
+    let current = read_ini(&path)?;
+    let new = match current.as_deref() {
+        // Not a text (a write cut short, UTF-16): OptiScaler could not read it either. It is put aside.
+        Some(text) if text.contains('\0') => {
+            fs::rename(&path, &saved).with_context(|| format!("Putting {} aside", path.display()))?;
+            ours
+        }
+        Some(text) if !text.trim().is_empty() && !untouched(text) => merge_ini(text, &ours),
+        _ => ours,
+    };
+    if current.as_deref() != Some(new.as_str()) {
+        // (Each character is one byte: Tequila's own text is ASCII.)
+        atomic_write(&path, &new.chars().map(|c| c as u8).collect::<Vec<_>>())?;
+    }
+    Ok(())
 }
 
 fn marker_path(target_dir: &Path) -> PathBuf {
@@ -282,23 +424,25 @@ pub fn install(target_dir: &Path, sources: &Sources, multiplier: u32) -> Result<
         }
     }
 
-    let ini = render_ini(multiplier, dlss_rel_path(target_dir));
-    let ini_path = target_dir.join(CONFIG_FILE);
-    let current = fs::read_to_string(&ini_path).ok();
-    if current.as_deref() != Some(ini.as_str()) {
-        atomic_write(&ini_path, ini.as_bytes())?;
-    }
-    Ok(())
+    update_ini(target_dir, multiplier)
 }
 
 /// Removes every file listed in Tequila's marker file inside `target_dir`, the marker itself, and any empty
-/// subdirectories created for OptiScaler. Does nothing when no Tequila marker is present.
+/// subdirectories created for OptiScaler. Does nothing when no Tequila marker is present. An `OptiScaler.ini` with
+/// anything of the player's in it becomes [`SAVED_CONFIG`] instead.
 pub fn cleanup(target_dir: &Path) -> Result<()> {
     let Some(owned) = read_marker(target_dir)? else {
         return Ok(());
     };
     for rel in owned {
-        remove_if_exists(&target_dir.join(rel))?;
+        let path = target_dir.join(&rel);
+        if rel.eq_ignore_ascii_case(CONFIG_FILE)
+            && read_ini(&path)?.is_some_and(|text| !text.trim().is_empty() && !untouched(&text))
+        {
+            fs::rename(&path, target_dir.join(SAVED_CONFIG)).with_context(|| format!("Keeping {}", path.display()))?;
+            continue;
+        }
+        remove_if_exists(&path)?;
     }
     remove_if_exists(&marker_path(target_dir))?;
     for rel in MANAGED_DIRS {
@@ -444,6 +588,119 @@ mod tests {
         assert!(!fx.target.join(PROXY_DLL).exists());
         assert!(!fx.target.join(CONFIG_FILE).exists());
         assert!(!fx.target.join(PLUGIN_REL).exists());
+    }
+
+    /// What OptiScaler's menu saves: all of its sections, with spaces around `=`, and Dynamic MFG on.
+    const SAVED_BY_THE_MENU: &str = "; OptiScaler\n[Upscalers]\nDx12Upscaler = dlss\nRRUpscaler = dlssd\n\n[FrameGen]\n; which one\nEnabled = true\nFGInput = NvngxFG\nFGOutput = auto\nFGNvngxReplacement = dlssg-to-xefg\n\n[DLSSG]\nInterpolationCount = 3\nOverrideInterpolationCount = auto\nOverrideForceDMFG = true\nFramerateTargetDMFG = 60.000000\n\n[Menu]\nShortcutKey = 0x2D\n";
+
+    fn ini(fx: &Fixture) -> String {
+        read_ini(&fx.target.join(CONFIG_FILE)).unwrap().unwrap()
+    }
+
+    fn value<'a>(text: &'a str, at: &str, key: &str) -> Vec<&'a str> {
+        entries(text).into_iter().filter(|e| e.0 == at && e.1 == key).map(|e| e.2).collect()
+    }
+
+    #[test]
+    fn the_players_dynamic_mfg_is_there_after_the_next_start() {
+        let fx = Fixture::new();
+        install(&fx.target, &fx.sources, 4).unwrap();
+        fs::write(fx.target.join(CONFIG_FILE), SAVED_BY_THE_MENU).unwrap();
+        install(&fx.target, &fx.sources, 4).unwrap();
+        let after = ini(&fx);
+        assert_eq!(value(&after, "DLSSG", "OverrideForceDMFG"), ["true"]);
+        assert_eq!(value(&after, "DLSSG", "FramerateTargetDMFG"), ["60.000000"]);
+        assert_eq!(value(&after, "DLSSG", "OverrideInterpolationCount"), ["auto"]);
+        // Every line of the player's is there, in its order. What the file lacked has come in, once.
+        let mut lines = after.lines();
+        assert!(SAVED_BY_THE_MENU.lines().all(|line| lines.any(|l| l == line)), "{after}");
+        assert!(!after.contains('\r'));
+        for (at, key, wanted) in entries(&render_ini(4, "..\\dlss")) {
+            let is = value(&after, at, key);
+            assert!(is.len() == 1 && (is[0].eq_ignore_ascii_case(wanted) || key == "OverrideInterpolationCount" && at == "DLSSG"), "{at} {key}: {is:?}");
+        }
+        // Nothing is left to write at the start after that: a file set to read-only is no error then.
+        let path = fx.target.join(CONFIG_FILE);
+        let mut only_read = fs::metadata(&path).unwrap().permissions();
+        only_read.set_readonly(true);
+        fs::set_permissions(&path, only_read.clone()).unwrap();
+        install(&fx.target, &fx.sources, 4).unwrap();
+        #[allow(clippy::permissions_set_readonly_false)]
+        only_read.set_readonly(false);
+        fs::set_permissions(&path, only_read).unwrap();
+        assert_eq!(ini(&fx), after);
+    }
+
+    #[test]
+    fn the_multiplier_counts_unless_dynamic_mfg_is_on() {
+        let ours = render_ini(6, ".\\dlss");
+        let off = SAVED_BY_THE_MENU.replace("OverrideForceDMFG = true", "OverrideForceDMFG = false");
+        let after = merge_ini(&off, &ours);
+        assert_eq!(value(&after, "DLSSG", "OverrideInterpolationCount"), ["5"]);
+        assert!(after.contains("OverrideInterpolationCount = 5\n") && after.contains("FramerateTargetDMFG = 60.000000\n"));
+        let after = merge_ini(SAVED_BY_THE_MENU, &ours);
+        assert_eq!(value(&after, "DLSSG", "OverrideInterpolationCount"), ["auto"]);
+        assert_eq!(value(&after, "DLSSG", "InterpolationCount"), ["5"]);
+        assert_eq!(value(&after, "XeFG", "OverrideInterpolationCount"), ["5"]);
+    }
+
+    #[test]
+    fn merging_changes_values_in_place_and_twice_is_once() {
+        let ours = "[A]\r\nX=1\r\nY=2\r\n[B]\r\nZ=3\r\n";
+        for (before, after) in [
+            ("", "[A]\r\nX=1\r\nY=2\r\n\r\n[B]\r\nZ=3\r\n"),
+            // Another section's key of the same name is another key. A comment is none.
+            ("[C]\nX=9\n;X=8\n\n[a]\n;X=7\nx =  0", "[C]\nX=9\n;X=8\n\n[a]\n;X=7\nx =  1\nY=2\n\n[B]\nZ=3\n"),
+            // The reader takes the last of two.
+            ("[A]\r\nX=5\r\nX=6\r\nY=2\r\n\r\n[B]\r\nZ=3\r\nmine\r\n", "[A]\r\nX=1\r\nX=1\r\nY=2\r\n\r\n[B]\r\nZ=3\r\nmine\r\n"),
+        ] {
+            assert_eq!(merge_ini(before, ours), after);
+            assert_eq!(merge_ini(after, ours), after);
+        }
+        let whole = render_ini(3, ".\\dlss");
+        assert_eq!(merge_ini(&whole, &whole), whole);
+    }
+
+    #[test]
+    fn the_players_settings_wait_while_the_mode_is_off() {
+        let fx = Fixture::new();
+        install(&fx.target, &fx.sources, 4).unwrap();
+        fs::write(fx.target.join(CONFIG_FILE), SAVED_BY_THE_MENU).unwrap();
+        install(&fx.target, &fx.sources, 4).unwrap();
+        let with = snapshot(&fx.target);
+        cleanup(&fx.target).unwrap();
+        assert_eq!(snapshot(&fx.target).into_iter().map(|f| f.0).collect::<Vec<_>>(), [PathBuf::from(SAVED_CONFIG)]);
+        // Twice off is off, and the mode comes back with all of it.
+        cleanup(&fx.target).unwrap();
+        install(&fx.target, &fx.sources, 4).unwrap();
+        assert_eq!(snapshot(&fx.target), with);
+    }
+
+    #[test]
+    fn a_file_that_is_no_text_is_put_aside_and_other_code_pages_stay() {
+        let fx = Fixture::new();
+        install(&fx.target, &fx.sources, 2).unwrap();
+        let path = fx.target.join(CONFIG_FILE);
+        fs::write(&path, [0; 40]).unwrap();
+        install(&fx.target, &fx.sources, 2).unwrap();
+        assert!(untouched(&ini(&fx)));
+        assert_eq!(fs::read(fx.target.join(SAVED_CONFIG)).unwrap(), [0; 40]);
+
+        // An empty one is written anew. A path in the PC's own code page, and a byte order mark, are kept byte by byte.
+        fs::write(&path, b"\r\n").unwrap();
+        install(&fx.target, &fx.sources, 2).unwrap();
+        assert!(untouched(&ini(&fx)));
+        let players = b"\xEF\xBB\xBF[Menu]\r\nFont=C:\\Pol\xEDcia\\a.ttf\r\n";
+        fs::write(&path, players).unwrap();
+        install(&fx.target, &fx.sources, 2).unwrap();
+        assert!(fs::read(&path).unwrap().starts_with(players));
+        assert_eq!(value(&ini(&fx), "Menu", "Font").len(), 1);
+
+        // One that cannot be read (here a folder) is an error, not a new file.
+        fs::remove_file(&path).unwrap();
+        fs::create_dir(&path).unwrap();
+        assert!(install(&fx.target, &fx.sources, 2).is_err());
+        assert!(path.is_dir());
     }
 
     #[test]
