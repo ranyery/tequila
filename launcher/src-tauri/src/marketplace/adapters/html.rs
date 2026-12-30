@@ -30,8 +30,8 @@ const PAGE_PARTS: &[&str] = &["nav", "header", "footer", "aside", "form"];
 /// How far above a link its box can be.
 const LEVELS: usize = 7;
 const FEWEST_BOXES: usize = 3;
-/// What an address calls the number of a page. (`p` is a post of WordPress.)
-const PAGE_NAMES: &[&str] = &["page", "paged", "pg"];
+/// What an address calls the number of a page. (`p` is a post of WordPress, `pagenum` is of its JetEngine lists.)
+const PAGE_NAMES: &[&str] = &["page", "paged", "pg", "pagenum"];
 const MOST_TEXT: usize = 200_000;
 
 /// Every selector here is a constant, and the tests run each of them.
@@ -645,8 +645,9 @@ fn next_page(html: &Html, base: &Url, here: &Url) -> Option<String> {
         return Some(url.to_string());
     }
 
-    // Buttons without an address: the usual one is tried. A site that does not
-    // know it gives the same list again, and there the reading ends.
+    // Buttons without an address: the name this address has for it is tried, else
+    // the usual one. A site that does not know it gives the same list again, and
+    // there the reading ends.
     let no_address = |to: &str| to.trim().starts_with('#') || to.trim().starts_with("javascript:");
     let more = html
         .select(&css("button, [role=button], a"))
@@ -664,11 +665,15 @@ fn next_page(html: &Html, base: &Url, here: &Url) -> Option<String> {
             .filter(|(name, _)| !PAGE_NAMES.contains(&name.as_ref()))
             .map(|(name, value)| (name.into_owned(), value.into_owned()))
             .collect();
+        let name = here
+            .query_pairs()
+            .find_map(|(name, _)| PAGE_NAMES.iter().find(|own| **own == name).copied())
+            .unwrap_or("page");
         let mut url = here.clone();
         url.query_pairs_mut()
             .clear()
             .extend_pairs(kept)
-            .append_pair("page", &after.to_string());
+            .append_pair(name, &after.to_string());
         url.into()
     })
 }
@@ -1202,6 +1207,15 @@ mod tests {
         is(&at(2), buttons, Some(at(3)));
         is(&at(3), buttons, None);
         is(list, "<button disabled>Load more</button><button>Next</button>", None);
+        // A list of JetEngine, by its links and by buttons.
+        let jet = |n: u32| format!("{list}?jsf=jet-engine%3Aarchive&pagenum={n}");
+        let links = format!(r#"<a href="{}">1</a><a href="{}">2</a><a href="{}">3</a>"#, jet(1), jet(2), jet(3));
+        is(list, &links, Some(jet(2)));
+        is(&jet(2), &links, Some(jet(3)));
+        is(&jet(3), &links, None);
+        is(&jet(2), buttons, Some(jet(3)));
+        is(&jet(3), buttons, None);
+        is(&format!("{list}?paged=2"), buttons, Some(format!("{list}?paged=3")));
     }
 
     #[test]
