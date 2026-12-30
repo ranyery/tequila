@@ -910,6 +910,7 @@
 {"name": "LARP_PC_REC_SOURCE_CACHE", "in": "native"},
 {"name": "LARP_PC_REFLEX_FG_CAP", "in": "native", "about": "When the flip clock regularly holds frames the driver paces the ticks instead (LARP_PC_REFLEX_FG_CAP=0 restores the old hold), and for the rest of the session once held ticks have left the title at half its own 30 frames a second (halved).", "value": "0"},
 {"name": "LARP_PC_REFLEX_FG_FIX", "in": "native", "about": "Presents also stand there as soon as the pictures reach the frame limit (40 fps, 120 shown), which must not make the hold give up. LARP_PC_REFLEX_FG_FIX=0 leaves the ticks to the driver all the same, as does 1 for LARP_SL_REFLEX_SLEEP.", "value": "0"},
+{"name": "LARP_PC_REFLEX_MFG_HOLD", "in": "native", "about": "The ticks are held as in 2x where an RTX 50 makes more pictures by itself too. LARP_PC_REFLEX_MFG_HOLD=0: the driver's sleep.", "value": "0"},
 {"name": "LARP_PC_RENDER_AGAIN", "in": "native", "about": "For a start the player asked for in the menu: look: whether everything is there is looked at again"},
 {"name": "LARP_PC_RENDER_BESIDE", "in": "native", "about": "No frame is begun before the last but one is through with it: the copies of a frame wait until what the last was made of has been read. LARP_PC_RENDER_BESIDE=0: on the engine's queue, as in Tequila.", "value": "0"},
 {"name": "LARP_PC_RENDER_HAIR", "in": "native", "about": "Experimental finer hair and less close-up blur with DLSS or DLAA. Off by default. Set to 1 before preparing shaders and playing. Remove to restore normal hair.", "value": "1"},

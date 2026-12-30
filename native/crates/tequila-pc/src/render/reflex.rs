@@ -10,13 +10,14 @@
 //!
 //! With the mode on the tick is held by us as a rule and not by the driver ([`super::tickhold`]), whose own mode is off then: its sleep has no margin,
 //! and with it on a present stands until the card is nearly done. The markers go on. The driver has the ticks where the screen's refresh holds the
-//! presents, where more than one picture is generated to a frame (but on an RTX 40 with its gate opened: [`paced_as`]), and where the hold gave up ([`own_hold`]). `LARP_SL_REFLEX_SLEEP`: `1` the driver
+//! presents, where more pictures are generated to a frame than the card makes by itself (but on an RTX 40 with its gate opened: [`paced_as`]), and where the hold gave up ([`own_hold`]). `LARP_SL_REFLEX_SLEEP`: `1` the driver
 //! always, `hold` always the hold, `0` nobody. The rules are those of Tequila's `crates/larp-gpu/src/reflex.rs`.
 //!
 //! Where NVIDIA's Streamline is set up ([`super::streamline`]) the mode, the sleeps and the markers go through it, which passes them on to the driver: its
-//! frame generation goes by them. At native DLSS 2x the hold can feed the card earlier, as in Classic. When the flip clock regularly holds frames
+//! frame generation goes by them. At native DLSS 2x the hold can feed the card earlier, as in Classic, and so it can in the 3x and more that an RTX 50
+//! makes by itself (`LARP_PC_REFLEX_MFG_HOLD=0` leaves those to the driver). When the flip clock regularly holds frames
 //! the driver paces the ticks instead (`LARP_PC_REFLEX_FG_CAP=0` restores the old hold), and for the rest of the session once held ticks have left the
-//! title at half its own 30 frames a second ([`halved`]). `LARP_PC_REFLEX_FG_FIX=0` leaves all 2x ticks to the
+//! title at half its own 30 frames a second ([`halved`]). `LARP_PC_REFLEX_FG_FIX=0` leaves the ticks of all of DLSS's pictures to the
 //! driver in auto mode. Where MFG Unlocker makes the pictures with Intel's XeSS the ticks stay ours whatever their number and however the presents
 //! stand ([`xemfg`]). The driver itself is asked for nothing but what Streamline has no word for
 //! (the card's clocks without the mode; the mode left off behind Streamline while we hold the ticks of a game with generated pictures), and need not be
@@ -150,14 +151,37 @@ fn held_by(value: &str) -> Holder {
 /// Streamline must keep Reflex on for DLSS-G. If the driver won't separately turn its own hold off, leave the ticks to it for this session.
 static FG_REFUSED: AtomicBool = AtomicBool::new(false);
 
-/// Held ticks left DLSS 2x at half the title's frame rate ([`super::tickhold`]): the driver paces it for the rest of the session.
+/// Held ticks left the title at half its frame rate with DLSS's pictures ([`super::tickhold`]): the driver paces them for the rest of the session.
 static HALVED: AtomicBool = AtomicBool::new(false);
 
 pub(super) fn halved() {
     let dlss = super::generate::asked().1 == super::generate::Generator::Dlss && super::streamline::active();
     if dlss && holder() == Holder::Auto && !xemfg() && !HALVED.swap(true, Relaxed) {
-        tracing::warn!("Reflex: held ticks left DLSS 2x at half the title's frame rate, leaving 2x pacing to the driver");
+        tracing::warn!("Reflex: held ticks left the title at half its frame rate with DLSS frame generation, leaving its pacing to the driver");
     }
+}
+
+/// Whether [`halved`] is to hear of held ticks with `each` pictures to a frame: with one, and with those an RTX 50 makes by itself.
+pub(super) fn can_halve(each: u32) -> bool {
+    each == 1 || mfg_hold() && by_the_card(each)
+}
+
+/// The ticks are held as in 2x where an RTX 50 makes more pictures by itself too. An RTX 5090 had 34.2 fps in 3x and 32.5 in 4x with the driver's sleep,
+/// at 73 % of its work, and 45.6 and 43.4 at 97 % with the hold (issue 479, one run each). `LARP_PC_REFLEX_MFG_HOLD=0`: the driver's sleep.
+fn mfg_hold() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| super::dlss_inputs::says("LARP_PC_REFLEX_MFG_HOLD"))
+}
+
+/// `each` pictures to a frame are more than one and the card's own work.
+fn by_the_card(each: u32) -> bool {
+    let itself = super::generate::by_itself();
+    // (Streamline may learn of more after its first present, as for `generate::unlocked`.)
+    own_mfg(each, itself, super::streamline::most(itself), super::unlock::proxy())
+}
+
+const fn own_mfg(each: u32, itself: u32, most: u32, proxy: bool) -> bool {
+    each > 1 && itself > 1 && each <= most && !proxy
 }
 
 fn fg_fix() -> bool {
@@ -190,10 +214,10 @@ fn kept(xemfg: bool, each: u32, useful: bool, given_up: bool, blind: bool) -> (u
 }
 
 /// How the ticks are held with `each` pictures to a frame, on a card that makes `itself` of them with nothing unlocked. An RTX 40 with its gate opened is
-/// held in 3x and 4x like in its own 2x. What an RTX 50 makes above 2x stays the driver's to pace, and so does what the INT8 proxy makes. From Tequila's
-/// `crates/larp-gpu/src/reflex.rs`.
-const fn paced_as(each: u32, itself: u32, proxy: bool) -> u32 {
-    if itself == 1 && each > 1 && !proxy { 1 } else { each }
+/// held in 3x and 4x like in its own 2x (from Tequila's `crates/larp-gpu/src/reflex.rs`), and so is an RTX 50 in those it makes by itself (`own`:
+/// [`own_mfg`], unless [`mfg_hold`] says no). What the INT8 proxy makes stays the driver's to pace.
+const fn paced_as(each: u32, itself: u32, proxy: bool, own: bool) -> u32 {
+    if own || itself == 1 && each > 1 && !proxy { 1 } else { each }
 }
 
 /// Whether we hold the ticks. `each`: pictures generated to a frame; `useful`: what the hold says of itself with those; `refresh`: the screen holds the
@@ -323,7 +347,7 @@ fn meant() -> (u8, u32) {
     let streamline = super::streamline::active();
     let policy = holder();
     let xemfg = dlss && xemfg();
-    let alike = if streamline && dlss { paced_as(each, super::generate::by_itself(), super::unlock::proxy()) } else { each };
+    let alike = if streamline && dlss { paced_as(each, super::generate::by_itself(), super::unlock::proxy(), mfg_hold() && by_the_card(each)) } else { each };
     let (counted, useful, given_up) = kept(xemfg, alike, super::tickhold::useful(), super::tickhold::given_up(), super::tickhold::blind());
     let left = FG_REFUSED.load(Relaxed) || HALVED.load(Relaxed);
     let paced = streamline && dlss && driver_paces(counted, fg_fix(), left, cap_holds(), || !xemfg && alike == each && super::generate::unlocked());
@@ -436,7 +460,7 @@ fn give() {
                 Err(_) => false,
             };
             if !changed && wanted & GENERATES != 0 && holder() == Holder::Auto {
-                tracing::warn!("Reflex: cannot turn off the driver's hold behind Streamline, leaving 2x pacing to the driver");
+                tracing::warn!("Reflex: cannot turn off the driver's hold behind Streamline, leaving the pacing of generated pictures to the driver");
                 FG_REFUSED.store(true, Relaxed);
                 wanted &= !OWN;
             }
@@ -881,15 +905,40 @@ pub(super) mod tests {
     #[test]
     fn an_unlocked_rtx_40_is_held_in_3x_and_4x_like_in_its_own_2x() {
         let auto = |each, itself, proxy, fix, capped| {
-            let alike = paced_as(each, itself, proxy);
+            let alike = paced_as(each, itself, proxy, false);
             own_hold(Holder::Auto, alike, true, false, false, driver_paces(alike, fix, false, capped, || proxy))
         };
         assert!((1..=3).all(|each| auto(each, 1, false, true, false)));
         // The switch, a binding cap and the INT8 proxy leave them to the driver, as in 2x.
         assert!((1..=3).all(|each| !auto(each, 1, false, false, false) && !auto(each, 1, false, true, true) && !auto(each, 1, true, true, false)));
-        // An RTX 50 makes 3x and 4x itself, a card before the RTX 40 none.
+        // An RTX 50 makes 3x and 4x itself (without the hold for those here), a card before the RTX 40 none.
         assert!((2..=3).all(|each| !auto(each, 5, false, true, false) && !auto(each, 0, false, true, false)));
-        assert_eq!([paced_as(0, 1, false), paced_as(2, 1, false), paced_as(2, 5, false), paced_as(2, 1, true)], [0, 1, 2, 2]);
+        let as_with = |each, itself, proxy| paced_as(each, itself, proxy, false);
+        assert_eq!([as_with(0, 1, false), as_with(2, 1, false), as_with(2, 5, false), as_with(2, 1, true)], [0, 1, 2, 2]);
+    }
+
+    #[test]
+    fn an_rtx_50_is_held_in_the_3x_and_4x_it_makes_itself_like_in_2x() {
+        // `on`: the switch; `left`: the driver refused the hold, or held ticks halved the rate.
+        let auto = |each, most, proxy, on, [fix, left, capped]: [bool; 3], [useful, refresh, given_up]: [bool; 3]| {
+            let alike = paced_as(each, 5, proxy, on && own_mfg(each, 5, most, proxy));
+            let paced = driver_paces(alike, fix, left, capped, || alike == each && (proxy || each > most));
+            own_hold(Holder::Auto, alike, useful, refresh, given_up, paced)
+        };
+        let (usual, fine) = ([true, false, false], [true, false, false]);
+        for each in 1..=5 {
+            assert!(auto(each, 5, false, true, usual, fine), "{each}");
+            // The switch takes back 3x and more only.
+            assert_eq!(auto(each, 5, false, false, usual, fine), each == 1);
+            // As in 2x: the other switch, a refusal or a halved rate, a binding cap, the proxy, a lent tick, V-Sync, a hold that gave up.
+            assert!([[false, false, false], [true, true, false], [true, false, true]].into_iter().all(|paces| !auto(each, 5, false, true, paces, fine)));
+            assert!(!auto(each, 5, true, true, usual, fine));
+            assert!([[false, false, false], [true, true, false], [true, false, true]].into_iter().all(|hold| !auto(each, 5, false, true, usual, hold)));
+        }
+        // Past what the card is offered it is an unlocker's work.
+        assert!(auto(3, 3, false, true, usual, fine) && !auto(4, 3, false, true, usual, fine));
+        // Neither one picture, nor an RTX 40 (with its gate opened or not), nor an older card counts as such.
+        assert!(!own_mfg(0, 5, 5, false) && !own_mfg(1, 5, 5, false) && (1..=5).all(|each| !own_mfg(each, 1, 5, false) && !own_mfg(each, 0, 5, false)));
     }
 
     #[test]
