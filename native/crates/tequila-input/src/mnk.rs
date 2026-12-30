@@ -2366,6 +2366,15 @@ impl HeldLayout {
         self.layout = next;
         next
     }
+
+    /// The layout of the keys on foot. A workout, a drill and the shooting range want LT and RT as they are, the other buttons
+    /// go on following the game's own layout. What is held back above is the game's layout alone: the triggers are literal at once.
+    fn on_foot(
+        &mut self, b: &Bindings, seat: Seat, detected: PadLayout, mode: TriggerMode, keys: Keys, held: impl Fn(u8) -> bool,
+    ) -> PadLayout {
+        let layout = self.select(b, seat, on_foot_layout(b, detected), keys, held);
+        if mode.paired() { layout.with_literal_triggers() } else { layout }
+    }
 }
 
 /// The gas trigger as the keys have it, on its way to where they want it.
@@ -3061,15 +3070,17 @@ pub(super) fn sample(window: Option<HWND>, lost: bool, mut keys: Keys, physical:
         rs_mouse_held,
     );
     m.triggers.step(now, mode, [aiming, b.axes[1].iter().copied().any(&held)], mode.trim(b, held));
-    // Both workouts and drills expect literal LT/RT even on a remapped layout.
-    let on_foot = foot_gameplay && !any_cinematic && !minigame_override && !mode.paired();
+    let on_foot = foot_gameplay && !any_cinematic && !minigame_override;
     let mut gameplay_controls = GameplayControls::default();
     // Menus, quick navigation, F5 and physical pads retain their own icons.
     let route_driving = in_world && driving && !radial_wheel && !quick_nav && !any_cinematic;
     let selected = if (on_foot && b.auto_pad_layout) || route_driving {
         let detected = crate::native_actions::pad_layout(seat);
-        let next = if on_foot { on_foot_layout(b, detected) } else { detected };
-        m.routing.select(b, seat, next, keys, held)
+        if on_foot {
+            m.routing.on_foot(b, seat, detected, mode, keys, held)
+        } else {
+            m.routing.select(b, seat, detected, keys, held)
+        }
     } else {
         m.routing = HeldLayout::default();
         PadLayout::default()
@@ -4708,6 +4719,76 @@ mod tests {
         assert_eq!(layout, PadLayout::default());
         assert_eq!(foot_caps(layout), larp_game::prompts::KeyCapLayout::default());
         assert_eq!(route_bits(layout, X), X);
+    }
+
+    #[test]
+    fn the_shooting_range_keeps_the_keys_actions_and_literal_triggers() {
+        let b = parse("AutoPadLayout = 1\nA = Shift, Enter\nX = Space, X\nB = R, Backspace\nLS = Ctrl\nLB = Q\nLT = Mouse2\nRT = Mouse1").unwrap();
+        // The game's layouts around the range, as a player's log has them (issue 173): Standard in it, Classic outside.
+        let classic = PadLayout::default();
+        let standard = PadLayout::with_routes(&[(6, 10), (7, 6), (10, 5), (5, 7)]);
+        let moved = PadLayout::with_routes(&[(6, 10), (7, 6), (10, 5), (5, 7), (9, 8), (8, 9), (12, 11), (11, 12)]);
+        let mut state = HeldLayout::default();
+        let mut sample = |b: &Bindings, detected, mode, vks: &[u8]| {
+            let keys = ks(vks);
+            let held = |vk| key_held(keys, vk);
+            let layout = state.on_foot(b, Seat::None, detected, mode, keys, held);
+            let pad = eval_pad(
+                b, held, keys, Seat::None, false, false, UiMode::None, PadState::default(),
+                0, [0.0; 2], GameplayControls { layout, ..Default::default() },
+            );
+            ((pad.buttons, pad.left_trigger, pad.right_trigger), foot_caps(layout))
+        };
+        let keys = [(0xa0, 6), (0x20, 7), (b'R', 5), (0xa2, 10)];
+        for mode in [TriggerMode::Digital, TriggerMode::Scripted] {
+            for detected in [standard, moved] {
+                for (vk, action) in keys {
+                    // Outside, then in the range: the key does the same, and the prompt for that button names it.
+                    let outside = sample(&b, detected, TriggerMode::Off, &[vk]);
+                    sample(&b, detected, TriggerMode::Off, &[]);
+                    let (pad, caps) = sample(&b, detected, mode, &[vk]);
+                    let to = standard.source(action);
+                    assert_eq!(pad, (PAD_SOURCES[usize::from(to)], 0.0, 0.0), "{vk:#x}");
+                    assert_eq!(pad, outside.0);
+                    assert_eq!((caps.foot_label(to), outside.1.foot_label(to)), (Some(action), Some(action)));
+                    sample(&b, detected, mode, &[]);
+                }
+                let (pad, caps) = sample(&b, detected, mode, &[1, 2]);
+                assert_eq!(pad, (0, 1.0, 1.0));
+                assert_eq!([caps.foot_label(9), caps.foot_label(12)], [Some(9), Some(12)]);
+                assert_eq!(sample(&b, detected, mode, b"Q").0, (LEFT_SHOULDER, 0.0, 0.0));
+                sample(&b, detected, mode, &[]);
+            }
+            // In and out with a key down: it keeps its button until it is let go, and a trigger is literal at once.
+            assert_eq!(sample(&b, classic, TriggerMode::Off, &[0xa0]).0, (A, 0.0, 0.0));
+            assert_eq!(sample(&b, standard, mode, &[0xa0]).0, (A, 0.0, 0.0));
+            assert_eq!(sample(&b, standard, mode, &[]).0, (0, 0.0, 0.0));
+            assert_eq!(sample(&b, standard, mode, &[0xa0]).0, (LEFT_STICK, 0.0, 0.0));
+            assert_eq!(sample(&b, classic, TriggerMode::Off, &[0xa0]).0, (LEFT_STICK, 0.0, 0.0));
+            sample(&b, classic, TriggerMode::Off, &[]);
+            assert_eq!(sample(&b, classic, TriggerMode::Off, &[0xa0]).0, (A, 0.0, 0.0));
+            sample(&b, moved, TriggerMode::Off, &[]);
+            assert_eq!(sample(&b, moved, TriggerMode::Off, &[2]).0, (LEFT_SHOULDER, 0.0, 0.0));
+            assert_eq!(sample(&b, moved, mode, &[2]).0, (0, 1.0, 0.0));
+            sample(&b, classic, TriggerMode::Off, &[]);
+        }
+        // Who has the automatic layout off keeps every key on its own button.
+        let off = parse("AutoPadLayout = 0\nA = Shift\nX = Space\nB = R\nLS = Ctrl").unwrap();
+        for (vk, action) in keys {
+            let (pad, caps) = sample(&off, standard, TriggerMode::Digital, &[vk]);
+            assert_eq!(pad.0, PAD_SOURCES[usize::from(action)]);
+            assert_eq!(caps, larp_game::prompts::KeyCapLayout::default());
+        }
+    }
+
+    #[test]
+    fn literal_triggers_leave_the_rest_of_a_layout_without_collisions() {
+        let of = |routes: &[(u8, u8)]| PadLayout::with_routes(routes).with_literal_triggers();
+        assert_eq!(of(&[]), PadLayout::default());
+        assert_eq!(of(&[(6, 7), (7, 6), (9, 8), (8, 9)]), PadLayout::with_routes(&[(6, 7), (7, 6)]));
+        // A whole cycle through a trigger is left out, not only its own two routes.
+        assert_eq!(of(&[(6, 12), (12, 5), (5, 6), (10, 7), (7, 10)]), PadLayout::with_routes(&[(10, 7), (7, 10)]));
+        assert_eq!(of(&[(9, 8)]), PadLayout::default());
     }
 
     #[test]
