@@ -260,6 +260,7 @@ export interface Hardware {
   logicalCores: number
   os: string
   developerModeTip: boolean
+  smtTip: { cores: number; logical: number } | null
   cpu: { name: string | null; hybrid: boolean | null; x3d: boolean; logicalCores: number }
   cpuAuto: { profile: string | null; values: CpuProfileValues; reason: string }
   cpuProfiles: CpuProfile[]

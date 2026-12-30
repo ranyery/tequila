@@ -823,6 +823,36 @@ function dismissDevModeTip(): void {
   renderDevModeTip()
 }
 
+const SMT_TIP_KEY = 'tequila.smtTipDismissed'
+/** Kept here too, for where nothing can be stored. */
+let smtTipDismissed = false
+try {
+  smtTipDismissed = localStorage.getItem(SMT_TIP_KEY) === '1'
+} catch {
+  // No storage: a dismissal lasts for this session only.
+}
+
+/** For a Ryzen X3D that shows one thread to a core. Some players want it so: once dismissed it stays away. */
+function renderSmtTip(): void {
+  const host = el('smt-tip')
+  if (!host) return
+  const threads = hardware?.smtTip
+  host.hidden = smtTipDismissed || !threads || (tab !== 'Play' && tab !== 'Setup')
+  if (host.hidden || !threads) return
+  // Anew each time: the language may have changed on the Settings page.
+  host.innerHTML = `<div class="notice-body"><strong>SMT may be disabled</strong><span>${esc(t('Windows reports {0} cores and {1} logical processors. If you experience stuttering, check SMT and motherboard gaming presets such as X3D Turbo Mode in your BIOS.', threads.cores, threads.logical))}</span><div class="notice-actions"><button type="button" class="btn sm" data-action="dismiss-smt-tip"><span>Dismiss</span></button></div></div>`
+}
+
+function dismissSmtTip(): void {
+  smtTipDismissed = true
+  try {
+    localStorage.setItem(SMT_TIP_KEY, '1')
+  } catch {
+    // No storage: see above.
+  }
+  renderSmtTip()
+}
+
 /** The player may have switched it on while the launcher was not in front. */
 async function refreshDevModeTip(): Promise<void> {
   if (devModeTipDismissed || !hardware?.developerModeTip) return
@@ -6199,6 +6229,7 @@ function selectTab(next: Tab, focus = false): void {
     if (notice && !notice.error) setNotice()
     renderPane()
     renderDevModeTip()
+    renderSmtTip()
     const canvas = el('canvas')
     if (canvas) canvas.scrollTop = 0
     if (tab === 'Settings' || tab === 'Play') void refreshSettings()
@@ -6240,6 +6271,9 @@ async function runAction(name: string, triggerBtn?: HTMLButtonElement): Promise<
       break
     case 'dismiss-devmode-tip':
       dismissDevModeTip()
+      break
+    case 'dismiss-smt-tip':
+      dismissSmtTip()
       break
     case 'clear-shaders-ask':
       askClearShaders()
@@ -7660,6 +7694,7 @@ function mountShell(): void {
             <div class="update-banner" id="update-banner" role="region" aria-label="TEQUILA update" hidden></div>
             <div class="notice" id="notice" role="status" hidden></div>
             <div class="notice" id="devmode-tip" role="status" hidden></div>
+            <div class="notice" id="smt-tip" role="status" hidden></div>
             <div id="pane" role="tabpanel"></div>
           </div>
         </main>
@@ -7697,6 +7732,7 @@ async function askHardware(): Promise<void> {
     return
   }
   renderDevModeTip()
+  renderSmtTip()
   if (tab === 'Play') {
     updateFactsBar()
     updateQuickGraphics()

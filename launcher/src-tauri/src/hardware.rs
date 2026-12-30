@@ -30,6 +30,8 @@ pub struct Hardware {
     pub os: String,
     /// Whether to suggest Windows' Developer Mode (`devmode.rs`).
     pub developer_mode_tip: bool,
+    /// The cores and threads of an X3D whose SMT seems to be off (`cpu_profile::smt_tip`).
+    pub smt_tip: Option<cpu_profile::Threads>,
     pub cpu: CpuInfo,
     pub cpu_auto: AutoChoice,
     pub cpu_profiles: Vec<Profile>,
@@ -271,6 +273,7 @@ fn finish(
         logical_cores: cpu.logical_cores,
         os,
         developer_mode_tip: false,
+        smt_tip: cpu_profile::smt_tip(&cpu),
         cpu_auto: cpu_profile::auto_choice(&cpu),
         cpu_profiles: cpu_profile::profiles(&cpu),
         cpu,
