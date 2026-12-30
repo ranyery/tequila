@@ -2,7 +2,6 @@
 //! process and Native's render/cvv.rs. This module must have no launcher or game state.
 //! From Darner's native/card.rs and nvapi.rs (GPL-3.0-or-later).
 
-use std::cmp::Reverse;
 use std::ffi::c_void;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
@@ -101,7 +100,9 @@ pub(crate) fn name_of(said: &DXGI_ADAPTER_DESC1) -> String {
 
 /// DXGI can list an integrated GPU ahead of an external one, even for HIGH_PERFORMANCE.
 /// Use only the descriptor here: probing UMA with a device would open the wrong GPU first.
-fn preference(desc: &DXGI_ADAPTER_DESC1) -> (bool, Reverse<usize>) {
+/// Between cards that are not integrated Windows' order stands, which is also the player's choice in its
+/// graphics settings: the one with more memory need not be the faster one (an RTX 3090 beside an RTX 5080).
+fn comes_last(desc: &DXGI_ADAPTER_DESC1) -> bool {
     let vram = desc.DedicatedVideoMemory;
     let name = || name_of(desc).to_ascii_lowercase().replace("(tm)", "").replace('™', "");
     let integrated = match desc.VendorId {
@@ -121,7 +122,7 @@ fn preference(desc: &DXGI_ADAPTER_DESC1) -> (bool, Reverse<usize>) {
         }
         _ => false,
     };
-    (integrated || vram < 2 << 30, Reverse(vram))
+    integrated || vram < 2 << 30
 }
 
 /// Keep the menu's numbering in DXGI order. A preference is a first try, while
@@ -141,8 +142,8 @@ pub(crate) fn order<T>(cards: &[(T, DXGI_ADAPTER_DESC1)], which: Option<usize>, 
             None => tracing::warn!("PC renderer: no card #{n} on this PC, trying the available adapters"),
         }
     } else {
-        // Stable for equal cards: keep Windows' preference as the final tie-breaker.
-        order.sort_by_cached_key(|&i| preference(&cards[i].1));
+        // Stable: within the two groups Windows' order stays.
+        order.sort_by_cached_key(|&i| comes_last(&cards[i].1));
     }
     Ok(order)
 }
@@ -668,6 +669,25 @@ pub(crate) mod tests {
         // One line: the launcher takes the reason from a line of the log.
         assert!([NVIDIA, 0x1002, 0x8086].iter().all(|&vendor| !turn_rebar_on(vendor).contains(['\n', '\r'])));
         assert!(!turn_rebar_on(0x1002).contains("NVIDIA"));
+    }
+
+    #[test]
+    fn windows_order_decides_between_dedicated_cards() {
+        let card = |name, vendor, vram, id| adapter(name, vendor, vram, 64 << 30, id);
+        let amd = 0x1002;
+        let cards = [
+            card("NVIDIA GeForce RTX 5080", NVIDIA, 16 << 30, 1),
+            card("NVIDIA GeForce RTX 3090", NVIDIA, 24 << 30, 2),
+            card("AMD Radeon(TM) Graphics", amd, 485 << 20, 3),
+        ];
+        assert_eq!(order(&cards, None, None).unwrap(), [0, 1, 2]);
+        let turned = [cards[1], cards[0], cards[2]];
+        assert_eq!(order(&turned, None, None).unwrap(), [0, 1, 2]);
+        // An integrated one still comes last, also where Windows has it first and it was given much memory.
+        let large = card("AMD Radeon(TM) 780M", amd, 16 << 30, 4);
+        assert_eq!(order(&[large, cards[2], cards[0], cards[1]], None, None).unwrap(), [2, 3, 0, 1]);
+        // The number chosen in the menu goes before all of it.
+        assert_eq!(order(&cards, Some(2), None).unwrap(), [1, 0, 2]);
     }
 
     #[test]
