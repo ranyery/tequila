@@ -1505,7 +1505,8 @@ const REMAPPERS: &[(&str, &str)] = &[
     ("joytokey.exe", "JoyToKey"),
     ("antimicrox.exe", "AntiMicroX"),
 ];
-const OVERLAYS: &[(&str, &str)] = &[("rtss.exe", "RivaTuner Statistics Server"), ("msiafterburner.exe", "MSI Afterburner")];
+// (Not MSI Afterburner itself: what it draws in a game is drawn by RivaTuner Statistics Server.)
+const OVERLAYS: &[(&str, &str)] = &[("rtss.exe", "RivaTuner Statistics Server")];
 
 fn running(list: &[(&str, &'static str)], procs: &[String]) -> Vec<&'static str> {
     let mut found: Vec<&'static str> = list.iter().filter(|(exe, _)| procs.iter().any(|p| p == exe)).map(|(_, n)| *n).collect();
@@ -2566,6 +2567,17 @@ mod tests {
         let amd_res = check_d3ds_cache(&amd, &cache_dir, Some(&local)).unwrap();
         assert_eq!(amd_res.status, Status::Warn);
         assert!(amd_res.detail.contains("64 MiB"), "{}", amd_res.detail);
+    }
+
+    #[test]
+    fn afterburner_without_rivatuner_is_no_overlay() {
+        let running = |names: &[&str]| check_overlays(&names.iter().map(|name| name.to_string()).collect::<Vec<_>>());
+        assert!(running(&["explorer.exe", "msiafterburner.exe"]).is_none());
+        for procs in [&["rtss.exe"][..], &["msiafterburner.exe", "rtss.exe"]] {
+            let check = running(procs).unwrap();
+            assert_eq!(check.status, Status::Warn);
+            assert!(check.detail.starts_with("RivaTuner Statistics Server running"), "{}", check.detail);
+        }
     }
 
     #[test]
