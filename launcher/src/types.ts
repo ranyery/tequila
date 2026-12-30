@@ -88,6 +88,7 @@ export interface LaunchOptions {
   /** The Debug tab's text, one variable to a line. */
   debugVars: string
   rtFarObjects: boolean
+  consoleDetail: boolean
   sharpShadows: boolean
   dsTriggers: boolean
   dsTriggerStrength: string

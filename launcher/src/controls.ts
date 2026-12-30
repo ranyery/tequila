@@ -101,6 +101,7 @@ export const nativeNotes: Record<string, string> = {
 export const nativeOnlyFields: string[] = [
   'steadyLight',
   'rtFarObjects',
+  'consoleDetail',
   'rdna2ShadowFix',
   'fsrFgMotion',
   'waterSparkles',
@@ -490,6 +491,12 @@ export const launchFields: LaunchFieldMeta[] = [
     control: 'toggle',
   },
   {
+    key: 'consoleDetail',
+    label: 'Console-Level Detail',
+    description: 'Native draws and loads more than a console does: finer models above 1080p, finer textures for DLSS, FSR and XeSS and at driving speed, trees farther into reflections, longer fades. On keeps the game\'s own distances and fades, which is lighter on the PC and loads less. Sharper Textures and the Debug tab keep their say. Requires Native (applies on next launch).',
+    control: 'toggle',
+  },
+  {
     key: 'allowDevUpdates',
     label: 'Allow dev updates',
     description: 'On by default. Also offers pre-release and release-candidate test builds from Ememas07/tequila, which can be less stable. Official releases from recompdev/tequila always come first.',
@@ -876,6 +883,7 @@ export const worldFields: string[] = [
   'crowd_density',
   'traffic_density',
   'texture_detail',
+  'consoleDetail',
   'sharper_textures',
   'mip_bias',
 ]

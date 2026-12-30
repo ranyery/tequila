@@ -154,6 +154,9 @@ pub struct LaunchOptions {
     /// Cars and pedestrians enter ray-traced reflections from farther away (`LARP_RT_FAR_OBJECTS`). Opt-in, native only.
     #[serde(default)]
     pub rt_far_objects: bool,
+    /// The native version draws and loads as far and as fine as the game itself does, not more (`CONSOLE_DETAIL` in process.rs). Off by default, native only.
+    #[serde(default)]
+    pub console_detail: bool,
     /// The dynamic weather fix (`LARP_WEATHER_FIX`), on by default from 0.4.4.
     pub weather_fix: bool,
     /// Opt-in sharp sun (CSM) and nighttime local shadows (`LARP_SHADOW_FIX=1`, Peacerabbit).
@@ -339,6 +342,7 @@ impl Default for LaunchOptions {
             steady_light: false,
             steady_light_reviewed: true,
             rt_far_objects: false,
+            console_detail: false,
             weather_fix: true,
             sharp_shadows: false,
             weather_fix_reviewed: true,
@@ -1468,6 +1472,16 @@ mod tests {
         let reloaded: Config = serde_json::from_str(&saved).unwrap();
         assert!(reloaded.launch.steady_light_reviewed);
         assert!(reloaded.launch.steady_light);
+    }
+
+    #[test]
+    fn console_detail_is_off_in_older_files_and_kept_once_chosen() {
+        let mut old: Config = serde_json::from_str(r#"{"launch":{"rtFarObjects":true}}"#).unwrap();
+        assert!(!old.launch.console_detail && !Config::default().launch.console_detail);
+        old.launch.console_detail = true;
+        let saved = serde_json::to_string(&old).unwrap();
+        assert!(saved.contains(r#""consoleDetail":true"#));
+        assert!(serde_json::from_str::<Config>(&saved).unwrap().launch.console_detail);
     }
 
     #[test]

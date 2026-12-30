@@ -232,6 +232,8 @@ At 2560×1440 the default model factor is about 1.33×, at 3840×1620 it is 1.5�
 
 The model and building factors are applied when a world starts. Disabling that hook with `LARP_DRAW_DISTANCE_AT_START=0` leaves both at the game's values. Model scaling also requires the tree and group distance hooks so that groups and their shadows agree with mesh selection. Pedestrian distances are applied separately when the game loads its data.
 
+The launcher's Console-Level Detail switch (Settings > World, off by default) sets `LARP_MODEL_DETAIL`, `LARP_PEOPLE_DETAIL` and, from the list below, `LARP_TEXTURE_DISTANCE`, `LARP_TEXTURES_AT_SPEED`, `LARP_RT_TREE_DISTANCE`, `LARP_TREE_CHANGE`, `LARP_TREE_FADE`, `LARP_TREE_FAR_FADE`, `LARP_LOD_GRADIENT` and `LARP_FADE_IN` to `0` for play. A value given for one of them stays.
+
 ### Retail 1.0.2.1 switches
 
 These Native changes are enabled by default. Set a switch to `0` before launch to opt out. A mismatch at a required site leaves the original behavior in place. If a partial installation cannot be undone, startup stops.

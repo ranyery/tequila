@@ -46,6 +46,7 @@ arguments, the launcher also sets as variables for Native (`environment` in
 | VSync | `LARP_VSYNC` | yes | |
 | Steady Indirect Light | none | yes, `LARP_STEADY_INDIRECT_LIGHT`; `steady_indirect_light` in settings.ini (F10) counts first | native alone, off by default from 0.8.1: the launcher sets it only with the native engine, because a variable Classic does not know gives its warm pipeline list another name |
 | Far RT Reflections | none | yes, `LARP_RT_FAR_OBJECTS` | native alone, off by default from 0.8.1 (`1` enables 1-degree moving-object RT inclusion at every quality level) |
+| Console-Level Detail | none | yes: `0` for `LARP_MODEL_DETAIL`, `LARP_PEOPLE_DETAIL`, `LARP_TEXTURE_DISTANCE`, `LARP_TEXTURES_AT_SPEED`, `LARP_RT_TREE_DISTANCE`, `LARP_TREE_CHANGE`, `LARP_TREE_FADE`, `LARP_TREE_FAR_FADE`, `LARP_LOD_GRADIENT` and `LARP_FADE_IN`; unset for off | native alone, off by default. One of them named in the Debug tab or given to the launcher keeps its value |
 | Dynamic Weather Fix | `LARP_WEATHER_FIX` | yes | |
 | DualSense triggers, strength, light bar, haptics, haptics gain, speaker, speaker gain, police radio, PS5 feel, diagnostic log | `LARP_DS_TRIGGERS`, `LARP_DS_TRIGGER_STRENGTH`, `LARP_DS_LIGHTBAR`, `LARP_DS_HAPTICS`, `LARP_HAPTICS_GAIN_DB`, `LARP_DS_SPEAKER`, `LARP_DS_SPEAKER_GAIN_DB`, `LARP_DS_POLICE_RADIO`, `LARP_DS_PS5_FEEL`, `LARP_HAPTICS_LOG` | yes | |
 | Other controllers' LED | `LARP_XBOX_LED` | yes | |

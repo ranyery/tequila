@@ -658,6 +658,9 @@ export default {
   "Keeps light reflected from walls and floors steady, so soft spots do not flash with DLSS or while the camera turns. Turn it off if trees flicker, or if light or shade trails behind vehicles (applies on next launch).": "Mantém estável a luz refletida por paredes e pisos, para que manchas suaves não pisquem com o DLSS ou quando a câmera gira. Desative se as árvores piscarem ou se a luz ou a sombra deixar rastros atrás dos veículos (aplica-se na próxima inicialização).",
   "Far RT Reflections": "Reflexos RT distantes",
   "Includes cars and pedestrians in ray-traced reflections from farther away (reduces reflection pop-in on wet roads, uses more CPU; applies on next launch).": "Inclui carros e pedestres nos reflexos por ray tracing de mais longe (reduz o surgimento brusco em ruas molhadas, usa mais CPU; aplica-se na próxima inicialização).",
+  "Console-Level Detail": "Detalhe no nível do console",
+  "Native draws and loads more than a console does: finer models above 1080p, finer textures for DLSS, FSR and XeSS and at driving speed, trees farther into reflections, longer fades. On keeps the game's own distances and fades, which is lighter on the PC and loads less. Sharper Textures and the Debug tab keep their say. Requires Native (applies on next launch).":
+    "O Native desenha e carrega mais do que um console: modelos mais finos acima de 1080p, texturas mais finas com DLSS, FSR e XeSS e em alta velocidade, árvores mais longe nos reflexos, transições mais longas. Ligado, mantém as distâncias e transições do próprio jogo, o que pesa menos no PC e carrega menos. Sharper Textures e a aba Debug continuam valendo. Requer Native (aplica na próxima inicialização).",
   "Only with the native engine.": "Somente com o motor nativo.",
   "Report a problem": "Relatar um problema",
   "Creating report…": "Criando relatório…",
