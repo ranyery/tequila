@@ -1027,7 +1027,8 @@ With Windows HDR enabled the title gets the screen's luminance range and the win
 If Windows refuses the colour space twice, the renderer presents SDR and withdraws HDR capability from the title. The refusal survives
 SDR buffers. A new ten-bit chain can retry. The saved request and the Windows switch stay as they were.
 `LARP_HDR_PAPER_WHITE` (80 to 500 nits, 150 by itself) is how bright the interface's white is, `LARP_HDR_MAX_NITS` stands for the screen's brightest.
-`LARP_HDR_PEAK_NITS`, `LARP_HDR_BRIGHTNESS` and `LARP_HDR_UI_LIGHT` are Tequila's.
+`LARP_HDR_PEAK_NITS`, `LARP_HDR_BRIGHTNESS` and `LARP_HDR_UI_LIGHT` are Tequila's. Here the last is on at every size of the picture: the interface is
+laid over it as light, and its white is `LARP_HDR_PAPER_WHITE` if that is set, else the title's own. `LARP_HDR_UI_LIGHT=0` mixes the encoded colours instead.
 
 `dolby_vision` (`LARP_DOLBY_VISION`: `off`, `auto`, `on`; off by default, read at the start) is Windows Dolby Vision compatibility
 (`render/hdr/dolby.rs`). The game puts out PQ over BT.2020 as before, and Windows does the Dolby processing. Engaged, the swap chain is told

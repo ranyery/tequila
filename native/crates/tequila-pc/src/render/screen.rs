@@ -630,7 +630,7 @@ impl State {
                 under: Part { texture: turned.as_ref().unwrap_or(texture), format: format_of_it, bright },
                 over: ui,
                 white,
-                shines: hdr::laid_as_light(chain.bright, picture_is),
+                shines: hdr::laid_as_light(chain.bright),
             };
             self.pass.draw(&self.device, &list, n as u32, *view, canvas, picture_is, shown, &laid)?;
             for pane in &panes {

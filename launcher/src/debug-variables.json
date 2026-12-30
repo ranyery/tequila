@@ -430,7 +430,7 @@
 {"name": "LARP_HDR_REFRESH", "in": "native+classic", "about": "So after two seconds of the world the black level goes one step on for a moment, and back (Step). LARP_HDR_REFRESH=0: not.", "value": "0"},
 {"name": "LARP_HDR_RENODX_UPGRADE", "in": "classic"},
 {"name": "LARP_HDR_SATURATION_CORRECTION", "in": "classic", "about": "RenoDX's upgrade, neutral by default (11 Dec: nothing moved from the game's grade): no blowout restoration, the graded saturation kept, and no hue pull."},
-{"name": "LARP_HDR_UI_LIGHT", "in": "native+classic", "about": "LARP_HDR_UI_LIGHT (by itself for a picture of 3840x2160)"},
+{"name": "LARP_HDR_UI_LIGHT", "in": "native+classic", "about": "LARP_HDR_UI_LIGHT (on by itself in Native, in Classic at an output of 3840x2160; 0: off)", "value": "0"},
 {"name": "LARP_HDR_WHITE_CLIP", "in": "classic"},
 {"name": "LARP_HEAPFEED_COALESCE", "in": "classic", "about": "The largest announcement taken by the small-write coalescer: MID_MAX, or SMALL_MAX with LARP_HEAPFEED_COALESCE=0", "value": "0"},
 {"name": "LARP_HEAPFEED_FAST", "in": "classic", "about": "This thread's share of COUNTS not yet added to it (LARP_HEAPFEED_FAST), and the counts since it last was."},
