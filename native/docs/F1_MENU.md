@@ -642,7 +642,7 @@ Needs `darner-coop`, `darner-mp` in the native program. Settings: `online\menyoo
 | Quick tools: undo, redo, pin, revert, reset section, menu scale, original toolbar, return |  | nat-menu |
 | Hold V: the menu hidden; hold B: compare with the last edit |  | nat-menu |
 | Settings advisor: 7 goals, apply now |  | nat-menu |
-| Settings advisor: 7 goals, run benchmark; plan page; results page | `optimise`, `route`, `bench_run.rs` | the run works (`scene::bench::ready` and `results`): measured at three places instead of along a flight, the winner is not saved as a slot. The menu's pages: nat-menu |
+| Settings advisor: 7 goals, run benchmark; plan page; results page | `optimise`, `route`, `bench_run.rs` | the run works (`scene::bench::ready` and `results`): measured at three places, each from a camera that stands still, instead of along a flight, the winner is not saved as a slot. The menu's pages: nat-menu |
 | Profiles: 6 slots (save, load, rename, duplicate, restore session, before a test, earlier session, import, export) | `GraphicsProfiles\profile-N.ini` | nat-menu |
 | Changed settings: each with its opening value |  | nat-menu |
 | About |  | nat-menu |
