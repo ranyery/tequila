@@ -115,6 +115,8 @@ pub enum Target {
     PanelScale,
     /// F9 performance overlay background opacity (how much of the game shows through).
     PanelOpacity,
+    /// The corner of the F9 performance overlay: 1 is the right side, 2 the bottom.
+    PanelCorner,
     /// Where the HUD and the menus are on a picture wider than 16:9 (`larp-wide`): 0 in its 16:9 middle, 1 at its edges.
     HudPlacement,
     /// Live override of the launcher rain fix. Default follows LARP_RAIN_FIX.
@@ -166,6 +168,7 @@ impl Target {
             Target::F10Style => Some("tequila"),
             Target::DrawScale | Target::CrowdDensity | Target::TrafficDensity | Target::ColorFilter | Target::PanelScale => Some("100%"),
             Target::PanelOpacity => Some("80%"),
+            Target::PanelCorner => Some("top-left"),
         }
     }
 
@@ -206,6 +209,7 @@ impl Target {
             | Target::ColorFilter
             | Target::PanelScale
             | Target::PanelOpacity
+            | Target::PanelCorner
             | Target::HudPlacement
             | Target::RainFix
             | Target::PerfAlerts
@@ -682,6 +686,8 @@ const PANEL_OPACITIES: &[Choice] = &[
     c("90%", 0.90),
     c("100%", 1.0),
 ];
+/// `panel_corner`, by the words of `LARP_PANEL_CORNER`.
+const PANEL_CORNERS: &[Choice] = &[c("top-left", 0.0), c("top-right", 1.0), c("bottom-left", 2.0), c("bottom-right", 3.0)];
 const PANEL_SCALES: &[Choice] = &[
     c("75%", 0.75),
     c("100%", 1.0),
@@ -1459,6 +1465,16 @@ pub const SETTINGS: &[Setting] = &[
         env: Some("LARP_PANEL_OPACITY"),
     },
     Setting {
+        key: "panel_corner",
+        page: Page::Picture,
+        label: "Performance overlay position",
+        about: "The corner of the screen that the F9 performance overlay sits in.",
+        target: Target::PanelCorner,
+        choices: TitleChoices::Fixed(PANEL_CORNERS),
+        when: When::Now,
+        env: Some("LARP_PANEL_CORNER"),
+    },
+    Setting {
         key: "perf_alerts",
         page: Page::Picture,
         label: "Perf Alerts",
@@ -1819,10 +1835,18 @@ mod tests {
         // The copy the in-game alerts point at.
         assert_eq!(def.label, "Perf Alerts");
         assert!(def.about.contains("F11") && !def.about.contains('\u{2014}'));
-        // Next to the performance overlay's own option.
+    }
+
+    #[test]
+    fn panel_corner_is_a_live_setting_beside_the_overlays_others() {
         let at = |key| SETTINGS.iter().position(|s| s.key == key).unwrap();
-        assert_eq!(at("panel_opacity"), at("panel_scale") + 1);
-        assert_eq!(at("perf_alerts"), at("panel_opacity") + 1);
+        let def = &SETTINGS[at("panel_corner")];
+        assert_eq!((def.target, def.target.layer_default(), def.env), (Target::PanelCorner, Some("top-left"), Some("LARP_PANEL_CORNER")));
+        assert!(def.when == When::Now && !def.target.in_block() && !def.at_launch() && !def.ini_only());
+        assert!(def.label.len() < 32 && lines(def.about, 74) <= 2);
+        let choices: Vec<_> = def.choices.iter().map(|c| (c.text, c.value)).collect();
+        assert_eq!(choices, [("top-left", 0.0), ("top-right", 1.0), ("bottom-left", 2.0), ("bottom-right", 3.0)]);
+        assert_eq!([at("panel_opacity"), at("panel_corner"), at("perf_alerts")], [1, 2, 3].map(|n| at("panel_scale") + n));
     }
 
     #[test]

@@ -1978,6 +1978,8 @@
         "setting.nvapi_cvv.label": "VRAM visibile dalla CPU NVAPI (CVV)",
         "setting.pad_first_person.about": "Cambia visuale per questa sessione. Un grilletto premuto a fondo lascia libere entrambe le combinazioni per mirare. Steam Grip usa la paletta superiore destra.",
         "setting.pad_first_person.label": "Scorciatoia prima persona",
+        "setting.panel_corner.about": "L'angolo dello schermo in cui si trova l'overlay prestazioni F9.",
+        "setting.panel_corner.label": "Posizione overlay prestazioni",
         "setting.panel_opacity.about": "How solid the F9 overlay's background is. Lower lets more of the game show through.",
         "setting.panel_opacity.label": "Performance overlay opacity",
         "setting.panel_scale.about": "Resize the F9 performance overlay and its text. Large sizes shrink to fit the screen.",

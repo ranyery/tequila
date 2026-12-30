@@ -398,7 +398,7 @@ fn native_picture_and_effects() -> [FileSetting; 8] {
 }
 
 /// Display, camera, overlay, world & system rows that only the native version keeps.
-fn native_display_and_system() -> [FileSetting; 25] {
+fn native_display_and_system() -> [FileSetting; 24] {
     use title::Choice;
     const fn c(text: &'static str, value: f64) -> Choice {
         Choice { text, value }
@@ -412,7 +412,6 @@ fn native_display_and_system() -> [FileSetting; 25] {
         c("0.25", 0.25), c("0.5", 0.5), c("0.75", 0.75), c("1", 1.0),
     ];
     const LEAVE_OUT: &[Choice] = &[c("run", 1.0), c("left out", 0.0)];
-    const PANEL_SIDES: &[Choice] = &[c("left", 0.0), c("right", 1.0)];
     const HUD_PLACEMENT: &[Choice] = &[c("centered", 0.0), c("screen edges", 1.0)];
     const HUD_SCALE: &[Choice] = &[c("50%", 0.5), c("75%", 0.75), c("100%", 1.0), c("125%", 1.25), c("150%", 1.5)];
     // Numeric values (not `#1`) so `#` is never stripped as an inline INI comment by either parser.
@@ -583,13 +582,6 @@ fn native_display_and_system() -> [FileSetting; 25] {
             "Experimental: the size of the radar, which stays in the lower left corner. Not at 3840x2160 with LARP_UI_PLANE_4K=0, where the engine draws the interface into the picture itself.",
             HUD_SCALE,
             "100%",
-        ),
-        native(
-            "panel_side",
-            "F9 panel side",
-            "Put the F9 performance overlay in the top left (the default) or the top right corner of the screen. Applies at the next launch; F10 > Interface moves it at once.",
-            PANEL_SIDES,
-            "left",
         ),
         native(
             "pad_first_person",
@@ -877,8 +869,23 @@ fn parse_value<'a>(def: &FileSetting, value: &'a str) -> Option<&'a str> {
         .or_else(|| Some(value).filter(|value| def.key == "upscaler_mode" && custom_scale(value).is_some()))
 }
 
+/// `panel_side` of the native version until v1.1.0, which knew the two upper corners, as a value of `panel_corner`.
+pub fn corner_of_side(side: &str) -> Option<&'static str> {
+    match side.to_ascii_lowercase().as_str() {
+        "left" => Some("top-left"),
+        "right" => Some("top-right"),
+        _ => None,
+    }
+}
+
 fn parse(text: &str) -> Values {
     let mut values = Values::new();
+    let line = |of: &str| text.trim_start_matches('\u{feff}').lines().filter_map(entry).filter(|(key, _)| *key == of).last();
+    if line("panel_corner").is_none()
+        && let Some(corner) = line("panel_side").and_then(|(_, side)| corner_of_side(side))
+    {
+        values.insert("panel_corner".into(), corner.into());
+    }
     for (key, value) in text
         .trim_start_matches('\u{feff}')
         .lines()
@@ -1378,6 +1385,7 @@ fn comment_only(line: &str) -> Option<String> {
 const LEGACY_ALIASES: &[(&str, &str)] = &[
     ("color_filter", "yellow_filter"),
     ("overlay_opacity", "panel_opacity"),
+    ("panel_side", "panel_corner"),
     ("dlss_rr", "ray_reconstruction"),
     ("fullscreen", "display_mode"),
     ("no_vignette", "vignette"),
@@ -2139,11 +2147,25 @@ mod tests {
 
     const OUTPUT: &str = "{0.0.0.00000000}.{5e7f0000-0000-4000-8000-000000000001}";
 
-    /// The game reads the file at its start alone, and this row moves nothing on a panel that is already there.
+    /// The side that v1.0.0 kept is shown and shared as the corner it named, until there is a line of the corner's own.
     #[test]
-    fn the_panels_side_says_when_it_counts() {
-        let side = file_settings().find(|def| def.key == "panel_side").unwrap();
-        assert!(side.about.contains("Applies at the next launch"), "{}", side.about);
+    fn a_side_from_before_is_a_corner() {
+        let corner = |text: &str| parse(text).get("panel_corner").cloned();
+        assert_eq!(corner("[picture]\npanel_side = right\n").as_deref(), Some("top-right"));
+        assert_eq!(corner("panel_side = Left").as_deref(), Some("top-left"));
+        assert_eq!([corner("panel_side = default"), corner("panel_side = up"), corner("")], [None, None, None]);
+        for text in ["panel_side = right\npanel_corner = bottom-left", "panel_corner = bottom-left\npanel_side = right"] {
+            assert_eq!(corner(text).as_deref(), Some("bottom-left"));
+        }
+        assert_eq!(corner("panel_corner = default\npanel_side = right"), None);
+        assert!(file_settings().all(|def| def.key != "panel_side"), "one row for it");
+        // A choice or a reset leaves nothing of the old line; another row's change leaves it alone.
+        let old = "[picture]\npanel_side = right\n";
+        let to = |key: &str, value: &str| rewrite(old, &Values::from([(key.into(), value.into())])).unwrap();
+        assert_eq!(parse(&to("panel_corner", "bottom-right"))["panel_corner"], "bottom-right");
+        assert!(!to("panel_corner", "bottom-right").contains("panel_side"));
+        assert!(!to("panel_corner", DEFAULT).contains("panel"));
+        assert!(to("panel_scale", "125%").contains("panel_side = right"));
     }
 
     #[test]
@@ -2436,7 +2458,7 @@ mod tests {
             ("mip_bias", "auto-soft"),
             ("hud_placement", "screen edges"),
             ("hud_scale", "125%"),
-            ("panel_side", "right"),
+            ("panel_corner", "bottom-right"),
             ("pad_first_person", "stick_clicks"),
             ("camera_notice", "off"),
             ("leave_out", "left out"),

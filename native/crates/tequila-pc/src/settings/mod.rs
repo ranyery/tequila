@@ -207,6 +207,7 @@ fn meant(of: &Setting, text: &str) -> Option<f64> {
             _ => part(text, 0.75, 2.0),
         },
         Target::PanelOpacity => part(text, 0.2, 1.0),
+        Target::PanelCorner => tequila_overlay::overlay::corner_named(text).map(f64::from),
         Target::ColorFilter => part(text, 0.0, 1.0),
         Target::Warmth => part(text, -1.0, 1.0),
         Target::Darkening if word == "custom" || text.parse() == Ok(-1.0) => Some(-1.0),
@@ -292,6 +293,7 @@ fn variable_for(name: &'static str, set: impl Fn(&str) -> bool) -> &'static str 
     let fallback = match name {
         "LARP_DLSS_RR_PRESET" => "LARP_RR_PRESET",
         "LARP_FOG_FILTER" => "DARNER_FOG_FILTER",
+        "LARP_PANEL_CORNER" => "LARP_HUD_SIDE",
         _ => return name,
     };
     if !set(name) && set(fallback) { fallback } else { name }
@@ -730,11 +732,11 @@ fn tell(o: &Opt) {
         Target::Sharpening => crate::render::sharpen::ask(value),
         Target::Sharpener => crate::render::sharpen::ask_kind(value.map_or(0, |v| v as u32)),
         Target::Ours(what) => tell_ours(what, value),
-        of @ (Target::PanelScale | Target::PanelOpacity | Target::PerfAlerts | Target::F10Style | Target::OverlayMode | Target::OverlayKey | Target::FirstPersonKey) => crate::panels::tequila::settings_are(of, value),
+        of @ (Target::PanelScale | Target::PanelOpacity | Target::PanelCorner | Target::PerfAlerts | Target::F10Style | Target::OverlayMode | Target::OverlayKey | Target::FirstPersonKey) => crate::panels::tequila::settings_are(of, value),
         Target::BeerRr => crate::render::raw::ask(value == Some(1.0)),
-        // Fields of the engine's settings go to it with them ([`applying`], [`changing`]); so does how far things are drawn. The figures have one side.
+        // Fields of the engine's settings go to it with them ([`applying`], [`changing`]); so does how far things are drawn.
         // (Full-detail reflections are asked for once, before the engine runs: `engine::ultra`.)
-        Target::Field { .. } | Target::OutputSize { .. } | Target::DrawScale | Target::PanelSide | Target::FullReflections => {}
+        Target::Field { .. } | Target::OutputSize { .. } | Target::DrawScale | Target::FullReflections => {}
     }
 }
 
@@ -837,9 +839,10 @@ pub fn upscaler_kept() -> bool {
     state().as_ref().and_then(|s| s.opts.iter().find(|o| o.def.target == Target::Upscaler)?.env) == Some(0.0)
 }
 
-/// Whether the figures of how the game runs are on the left side, and how large they are.
-pub(crate) fn panel_left() -> bool {
-    wanted(Target::PanelSide) != Some(1.0)
+/// Whether the figures of how the game runs are on the right side and at the bottom, and how large they are.
+pub(crate) fn panel_corner() -> [bool; 2] {
+    let at = wanted(Target::PanelCorner).unwrap_or(0.0) as u32;
+    [at & 1 != 0, at & 2 != 0]
 }
 
 pub(crate) fn panel_scale() -> f32 {
@@ -920,8 +923,8 @@ fn in_vain(target: Target, (width, height): (u32, u32)) -> bool {
 
 /// This program has nothing for it to change (yet).
 fn idle(of: &Setting) -> bool {
-    // (The figures are always on the left, as Tequila has them. And what has one choice is no choice.)
-    matches!(of.target, Target::PanelSide) || of.choices.len() < 2
+    // (What has one choice is no choice.)
+    of.choices.len() < 2
 }
 
 /// Save the whole reset once, then publish it live only after the write succeeds.
@@ -2091,6 +2094,12 @@ mod tests {
             ("panel_scale", "1.2", Some(1.2)),
             ("panel_scale", "60%", None),
             ("panel_opacity", "20%", Some(0.2)),
+            ("panel_corner", " Top-Right ", Some(1.0)),
+            ("panel_corner", "right", Some(1.0)),
+            ("panel_corner", "left", Some(0.0)),
+            ("panel_corner", "bottom-left", Some(2.0)),
+            ("panel_corner", "bottom-right", Some(3.0)),
+            ("panel_corner", "middle", None),
             ("hdr_ui_nits", "1", Some(48.0)),
             ("hdr_ui_nits", "178", Some(178.0)),
             ("hdr_ui_nits", "999", Some(500.0)),
@@ -2659,6 +2668,14 @@ mod tests {
         assert_eq!(variable_for(native, |_| false), native);
         assert_eq!(variable_for(native, |key| key == darner), darner);
         assert_eq!(variable_for(native, |_| true), native);
+    }
+
+    #[test]
+    fn the_old_variable_of_the_overlays_side_still_counts() {
+        let corner = setting("panel_corner").env.unwrap();
+        assert_eq!(variable_for(corner, |name| name == "LARP_HUD_SIDE"), "LARP_HUD_SIDE");
+        assert_eq!(variable_for(corner, |_| true), corner);
+        assert_eq!(variable_for(corner, |_| false), corner);
     }
 
     #[test]

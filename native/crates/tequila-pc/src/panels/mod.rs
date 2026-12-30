@@ -634,7 +634,7 @@ impl Panels {
             if let Some(line) = &mut self.rate {
                 self.painted[5] = line.pane(numbers.frame, numbers.shown, picture);
             }
-            let [place, other] = if settings::panel_left() { [Place::Left, Place::Right] } else { [Place::Right, Place::Left] };
+            let [place, other] = if settings::panel_corner()[0] { [Place::Right, Place::Left] } else { [Place::Left, Place::Right] };
             if figures > 0 {
                 // (The plain panel stands in where Darner's cannot be painted.)
                 let own = self.overlay.pane(&numbers, all, picture, now);

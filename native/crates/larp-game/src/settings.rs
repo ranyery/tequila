@@ -148,9 +148,8 @@ pub enum Target {
     ColorFilter,
     /// F9 performance overlay size relative to the monitor's text scale.
     PanelScale,
-    /// Which top corner the F9 performance overlay sits in
-    /// (`larp_gpu::overlay::ask_panel_side`): 0 left, 1 right.
-    PanelSide,
+    /// The corner of the F9 performance overlay: 1 is the right side, 2 the bottom.
+    PanelCorner,
     /// How much of the performance overlay there is: 0 none, 1 the strip, 2 the small panel, 3 all. Kept from one start to the next.
     /// Not chosen: as the launcher's switch says. (The two after VK v0.9.1, `perf_overlay` and `panel_key`, GPL-3.0-or-later.)
     OverlayMode,
@@ -296,7 +295,7 @@ impl Target {
             Target::DisplayMode => Some("borderless"),
             Target::Hdr => Some("off"),
             Target::DrawScale | Target::CrowdDensity | Target::TrafficDensity | Target::ColorFilter | Target::PanelScale => Some("100%"),
-            Target::PanelSide => Some("left"),
+            Target::PanelCorner => Some("top-left"),
             Target::OverlayMode => Some("launcher"),
             Target::OverlayKey => Some("f9"),
             Target::FirstPersonKey => Some("f7"),
@@ -362,7 +361,7 @@ impl Target {
             | Target::TrafficDensity
             | Target::ColorFilter
             | Target::PanelScale
-            | Target::PanelSide
+            | Target::PanelCorner
             | Target::OverlayMode
             | Target::OverlayKey
             | Target::FirstPersonKey
@@ -707,6 +706,8 @@ const DRAW_SCALE: &[Choice] = &[
     c("125%", 1.25),
     c("150%", 1.50),
 ];
+/// `panel_corner`, by the words of `LARP_PANEL_CORNER`.
+const PANEL_CORNERS: &[Choice] = &[c("top-left", 0.0), c("top-right", 1.0), c("bottom-left", 2.0), c("bottom-right", 3.0)];
 const PANEL_SCALES: &[Choice] = &[
     c("75%", 0.75),
     c("100%", 1.0),
@@ -804,9 +805,7 @@ const VOLUMES: &[Choice] = &[
     c("100%", 100.0),
 ];
 
-/// The F9 overlay's corner.
-const PANEL_SIDES: &[Choice] = &[c("left", 0.0), c("right", 1.0)];
-/// ... its sizes, in the order its key goes through them ...
+/// The F9 overlay's sizes, in the order its key goes through them ...
 const OVERLAY_MODES: &[Choice] = &[c("off", 0.0), c("mini", 1.0), c("simple", 2.0), c("full", 3.0)];
 /// ... and the keys it can have. (F10 has the menu, F11 the alerts and F12 the pictures of the screen; Windows tells no window that Print Screen
 /// went down.)
@@ -924,7 +923,7 @@ pub fn anothers_value(key: &str, value: &str) -> bool {
 }
 
 /// So many of [`SETTINGS`], the first ones, are Tequila's; those after them only this way to run the game has.
-pub const TEQUILAS: usize = 156;
+pub const TEQUILAS: usize = 157;
 
 /// Every option, in the order of the file and the menu. Left out of the
 /// title's graphics, advanced graphics and video parts: what the layer's
@@ -1615,6 +1614,16 @@ pub const SETTINGS: &[Setting] = &[
         env: Some("LARP_PANEL_OPACITY"),
     },
     Setting {
+        key: "panel_corner",
+        page: Page::Picture,
+        label: "Performance overlay position",
+        about: "The corner of the screen that the F9 performance overlay sits in.",
+        target: Target::PanelCorner,
+        choices: PANEL_CORNERS,
+        when: When::Now,
+        env: Some("LARP_PANEL_CORNER"),
+    },
+    Setting {
         key: "perf_alerts",
         page: Page::Picture,
         label: "Perf Alerts",
@@ -2065,16 +2074,6 @@ pub const SETTINGS: &[Setting] = &[
         env: Some("LARP_WEATHER"),
     },
     Setting {
-        key: "panel_side",
-        page: Page::Picture,
-        label: "F9 panel side",
-        about: "Put the F9 performance overlay in the top left (the default) or the top right corner of the screen.",
-        target: Target::PanelSide,
-        choices: PANEL_SIDES,
-        when: When::Now,
-        env: Some("LARP_HUD_SIDE"),
-    },
-    Setting {
         key: "overlay_mode",
         page: Page::Picture,
         label: "Performance overlay mode",
@@ -2516,6 +2515,18 @@ mod tests {
             assert_eq!(choice.text, format!("{percent}%"));
             assert_eq!(choice.value, f64::from(percent) / 100.0);
         }
+    }
+
+    #[test]
+    fn panel_corner_is_a_live_setting_beside_the_overlays_others() {
+        let at = |key| SETTINGS.iter().position(|s| s.key == key).unwrap();
+        let def = &SETTINGS[at("panel_corner")];
+        assert_eq!((def.target, def.target.layer_default(), def.env), (Target::PanelCorner, Some("top-left"), Some("LARP_PANEL_CORNER")));
+        assert!(def.when == When::Now && !def.target.in_block() && !def.at_launch() && !def.ini_only());
+        assert!(def.label.len() < 32 && lines(def.about, 74) <= 2);
+        let choices: Vec<_> = def.choices.iter().map(|c| (c.text, c.value)).collect();
+        assert_eq!(choices, [("top-left", 0.0), ("top-right", 1.0), ("bottom-left", 2.0), ("bottom-right", 3.0)]);
+        assert_eq!([at("panel_opacity"), at("panel_corner"), at("perf_alerts")], [1, 2, 3].map(|n| at("panel_scale") + n));
     }
 
     #[test]

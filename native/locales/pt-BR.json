@@ -1977,6 +1977,8 @@
         "setting.nvapi_cvv.label": "NVAPI CPU-Visible VRAM (CVV)",
         "setting.pad_first_person.about": "Alterna a câmera nesta sessão. Um gatilho totalmente pressionado deixa ambas as combinações livres para mirar. Steam Grip usa o paddle superior direito.",
         "setting.pad_first_person.label": "Atalho de primeira pessoa",
+        "setting.panel_corner.about": "O canto da tela em que fica o overlay de desempenho F9.",
+        "setting.panel_corner.label": "Posição do overlay de desempenho",
         "setting.panel_opacity.about": "O quanto o fundo da sobreposição F9 é opaco. Valores menores deixam ver mais do jogo.",
         "setting.panel_opacity.label": "Opacidade da sobreposição de desempenho",
         "setting.panel_scale.about": "Muda o tamanho da sobreposição de desempenho F9 e do texto dela. Tamanhos grandes encolhem para caber na tela.",

@@ -1980,6 +1980,8 @@
         "setting.nvapi_cvv.label": "NVAPI CPU-Visible VRAM",
         "setting.pad_first_person.about": "Переключает камеру на эту сессию. Полностью нажатый курок оставляет обе комбинации свободными для прицеливания. Steam Grip использует правый верхний лепесток.",
         "setting.pad_first_person.label": "Быстрый вид от 1-го лица",
+        "setting.panel_corner.about": "Угол экрана, в котором находится оверлей производительности F9.",
+        "setting.panel_corner.label": "Положение оверлея производительности",
         "setting.panel_opacity.about": "How solid the F9 overlay's background is. Lower lets more of the game show through.",
         "setting.panel_opacity.label": "Performance overlay opacity",
         "setting.panel_scale.about": "Resize the F9 performance overlay and its text. Large sizes shrink to fit the screen.",

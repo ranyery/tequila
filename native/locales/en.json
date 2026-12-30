@@ -1978,6 +1978,8 @@
         "setting.nvapi_cvv.label": "NVAPI CPU-Visible VRAM (CVV)",
         "setting.pad_first_person.about": "Switch camera for this session. A full trigger keeps both chords free for aiming. Steam Grip uses the upper right paddle.",
         "setting.pad_first_person.label": "First-person shortcut",
+        "setting.panel_corner.about": "The corner of the screen that the F9 performance overlay sits in.",
+        "setting.panel_corner.label": "Performance overlay position",
         "setting.panel_opacity.about": "How solid the F9 overlay's background is. Lower lets more of the game show through.",
         "setting.panel_opacity.label": "Performance overlay opacity",
         "setting.panel_scale.about": "Resize the F9 performance overlay and its text. Large sizes shrink to fit the screen.",

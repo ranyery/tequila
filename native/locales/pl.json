@@ -1977,6 +1977,8 @@
         "setting.nvapi_cvv.label": "NVAPI CPU-Visible VRAM (CVV)",
         "setting.pad_first_person.about": "Przełącza kamerę w tej sesji. Pełne wciśnięcie spustu zostawia obie kombinacje wolne do celowania. Steam Grip używa górnej prawej łopatki.",
         "setting.pad_first_person.label": "Skrót pierwszej osoby",
+        "setting.panel_corner.about": "Róg ekranu, w którym znajduje się nakładka wydajności F9.",
+        "setting.panel_corner.label": "Położenie nakładki wydajności",
         "setting.panel_opacity.about": "How solid the F9 overlay's background is. Lower lets more of the game show through.",
         "setting.panel_opacity.label": "Performance overlay opacity",
         "setting.panel_scale.about": "Resize the F9 performance overlay and its text. Large sizes shrink to fit the screen.",

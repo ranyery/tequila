@@ -1990,6 +1990,8 @@
     "setting.nvapi_cvv.label": "NVAPI CPU-Visible VRAM (CVV)",
     "setting.pad_first_person.about": "Cambia la cámara para esta sesión. Pulsar a fondo un gatillo deja ambas combinaciones libres para apuntar. Steam Grip usa la leva superior derecha.",
     "setting.pad_first_person.label": "Atajo de primera persona",
+    "setting.panel_corner.about": "La esquina de la pantalla en la que está la superposición F9.",
+    "setting.panel_corner.label": "Posición del panel de rendimiento",
     "setting.panel_opacity.about": "Opacidad del fondo de la superposición F9. Más bajo deja ver más del juego.",
     "setting.panel_opacity.label": "Opacidad del panel de rendimiento",
     "setting.panel_scale.about": "Cambia el tamaño de la superposición F9 y su texto. Los tamaños grandes se ajustan a la pantalla.",

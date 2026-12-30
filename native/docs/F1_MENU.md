@@ -338,7 +338,7 @@ What the two do in Darner (`crates/darner-gpu/src/mfg.rs`, `slfg.rs`, `apps/darn
 | --- | --- | --- |
 | WHAT LIMITS FPS (F2) | menu `what_limits_fps` | works (`rows::set`, at once): `LARP_WHAT_LIMITS_FPS`, F2, `panels/limits.rs` |
 | FPS AT THE TOP (F4) | menu `fps_line` | works |
-| FPS AND STATS POSITION | menu `panel_corner` | works for the F9 panel (`panel_side`, two corners); nat-f3 for F3 |
+| FPS AND STATS POSITION | menu `panel_corner` | works for the F9 panel (else the setting `panel_corner`); nat-f3 for F3 |
 | Start-up advice | menu `advisor` | works (`rows::set`, next start): `LARP_ADVISOR=0` for none. Memory below its rated speed, and the driver's small room for shaders |
 
 ### HUD

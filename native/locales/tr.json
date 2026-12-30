@@ -1978,6 +1978,8 @@
         "setting.nvapi_cvv.label": "NVAPI CPU-Visible VRAM (CVV)",
         "setting.pad_first_person.about": "Bu oturum için kamerayı değiştirir. Tam basılı bir tetik, nişan almak için her iki kombinasyonu da serbest bırakır. Steam Grip üst sağ arka tuşu kullanır.",
         "setting.pad_first_person.label": "Birinci şahıs kısayolu",
+        "setting.panel_corner.about": "F9 performans katmanının durduğu ekran köşesi.",
+        "setting.panel_corner.label": "Performans katmanı konumu",
         "setting.panel_opacity.about": "How solid the F9 overlay's background is. Lower lets more of the game show through.",
         "setting.panel_opacity.label": "Performance overlay opacity",
         "setting.panel_scale.about": "Resize the F9 performance overlay and its text. Large sizes shrink to fit the screen.",

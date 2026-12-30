@@ -1981,6 +1981,8 @@
         "setting.nvapi_cvv.label": "NVAPI CPU-Visible VRAM (CVV)",
         "setting.pad_first_person.about": "Wechselt die Kamera für diese Sitzung. Ein voll gedrückter Trigger hält beide Tastenkombinationen zum Zielen frei. Steam Grip nutzt das obere rechte Paddle.",
         "setting.pad_first_person.label": "Ego-Perspektive-Kurzbefehl",
+        "setting.panel_corner.about": "Die Bildschirmecke, in der das F9-Leistungs-Overlay sitzt.",
+        "setting.panel_corner.label": "Position des Leistungs-Overlays",
         "setting.panel_opacity.about": "How solid the F9 overlay's background is. Lower lets more of the game show through.",
         "setting.panel_opacity.label": "Performance overlay opacity",
         "setting.panel_scale.about": "Resize the F9 performance overlay and its text. Large sizes shrink to fit the screen.",

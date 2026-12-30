@@ -713,10 +713,17 @@ const MANAGED_LARP_ENV_KEYS: &[&str] = &[
     "LARP_DSTORAGE_CACHE_GB",
 ];
 
+/// The variable of `panel_corner`. Until there was that setting it was the only way to move the overlay, so players have
+/// it in Windows or in the Debug tab: it still reaches the game, where it goes before the setting.
+const STILL_THE_PLAYERS: &str = "LARP_PANEL_CORNER";
+
 /// A `LARP_*` variable (its name in upper case) the launcher owns: cleared before each launch
 /// so a value from an earlier run or the launcher's own environment cannot leak into this one.
 /// Any other `LARP_*` variable is a user's diagnostic or tuning override and passes through.
 fn is_managed_larp_env(upper_name: &str) -> bool {
+    if upper_name == STILL_THE_PLAYERS {
+        return false;
+    }
     MANAGED_LARP_ENV_KEYS.contains(&upper_name)
         || SETTINGS
             .iter()
@@ -4491,7 +4498,7 @@ mod tests {
             assert!(is_managed_larp_env(key), "{key} is set by prepare_command but not managed");
         }
         for def in SETTINGS {
-            if let Some(key) = def.env {
+            if let Some(key) = def.env.filter(|key| *key != STILL_THE_PLAYERS) {
                 assert!(is_managed_larp_env(&key.to_ascii_uppercase()), "SETTINGS env key {key} not managed");
             }
         }
@@ -4617,6 +4624,8 @@ mod tests {
 
     #[test]
     fn unmanaged_larp_overrides_pass_through() {
+        let read = debug_vars("LARP_PANEL_CORNER=top-right");
+        assert_eq!((read.active.len(), read.problems.len()), (1, 0), "as v1.0.0 took it");
         for key in [
             "LARP_PIPELINE_WORKERS",
             "LARP_SL_BUFFERS",
@@ -4624,6 +4633,7 @@ mod tests {
             "LARP_SLFG_NO_CAMERA",
             "LARP_SHADER_OPT",
             "LARP_NO_MODS",
+            "LARP_PANEL_CORNER",
         ] {
             assert!(!is_managed_larp_env(key), "{key} is a user override and must not be cleared");
         }

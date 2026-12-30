@@ -1980,6 +1980,8 @@
         "setting.nvapi_cvv.label": "NVAPI 視訊記憶體直寫 (CVV)",
         "setting.pad_first_person.about": "在本次工作階段切換視角。完全按下扳機時，兩組組合鍵都會保留給瞄準使用。Steam Grip 使用右上背鍵。",
         "setting.pad_first_person.label": "第一人稱快速鍵",
+        "setting.panel_corner.about": "F9 效能覆蓋層所在的螢幕角落。",
+        "setting.panel_corner.label": "效能覆蓋層位置",
         "setting.panel_opacity.about": "F9 覆蓋層背景的實心程度。越低越透明。",
         "setting.panel_opacity.label": "效能覆蓋層不透明度",
         "setting.panel_scale.about": "調整 F9 效能覆蓋層及其文字大小。過大時會自動縮小以適應螢幕。",

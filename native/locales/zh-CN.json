@@ -1981,6 +1981,8 @@
         "setting.nvapi_cvv.label": "NVAPI 显存直写 (CVV)",
         "setting.pad_first_person.about": "在本次会话中切换视角。完全按下扳机时，两组组合键都会留空以便瞄准。Steam Grip 使用右上背键。",
         "setting.pad_first_person.label": "第一人称快捷键",
+        "setting.panel_corner.about": "F9 性能叠加层所在的屏幕角落。",
+        "setting.panel_corner.label": "性能叠加层位置",
         "setting.panel_opacity.about": "F9 叠加层背景的实心程度。越低越透明。",
         "setting.panel_opacity.label": "性能叠加层不透明度",
         "setting.panel_scale.about": "调整 F9 性能叠加层及其文字大小。过大时会自动缩小以适应屏幕。",

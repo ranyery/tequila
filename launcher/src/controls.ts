@@ -159,7 +159,6 @@ export const nativeOnlyFields: string[] = [
   'leave_out',
   'nvapi_cvv',
   'hud_scale',
-  'panel_side',
   'overlay_mode',
   'overlay_key',
   'first_person_key',
@@ -987,7 +986,7 @@ export const interfaceOverlayFields: string[] = [
   'perfOverlay',
   'overlay_mode',
   'overlay_key',
-  'panel_side',
+  'panel_corner',
   'panel_scale',
   'panel_opacity',
   'perf_alerts',
@@ -1341,9 +1340,11 @@ export const segmentedTitleControls: Record<string, SegmentedOption[]> = {
     { value: 'default', label: 'Tequila', matches: ['default', 'tequila'] },
     { value: 'game', label: 'Game' },
   ],
-  panel_side: [
-    { value: 'default', label: 'Left', matches: ['default', 'left'] },
-    { value: 'right', label: 'Right' },
+  panel_corner: [
+    { value: 'default', label: 'Top left', matches: ['default', 'top-left'] },
+    { value: 'top-right', label: 'Top right' },
+    { value: 'bottom-left', label: 'Bottom left' },
+    { value: 'bottom-right', label: 'Bottom right' },
   ],
   hud_placement: [
     { value: 'default', label: 'Centered', matches: ['default', 'centered'] },

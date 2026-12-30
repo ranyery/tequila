@@ -1977,6 +1977,8 @@
         "setting.nvapi_cvv.label": "VRAM přístupná procesoru přes NVAPI (CVV)",
         "setting.pad_first_person.about": "Přepne kameru pro tuto relaci. Plně stisknutá spoušť ponechá obě kombinace volné pro míření. Steam Grip používá pravé horní pádlo.",
         "setting.pad_first_person.label": "Zkratka první osoby",
+        "setting.panel_corner.about": "Roh obrazovky, ve kterém je překryv výkonu F9.",
+        "setting.panel_corner.label": "Umístění překryvu výkonu",
         "setting.panel_opacity.about": "How solid the F9 overlay's background is. Lower lets more of the game show through.",
         "setting.panel_opacity.label": "Performance overlay opacity",
         "setting.panel_scale.about": "Resize the F9 performance overlay and its text. Large sizes shrink to fit the screen.",

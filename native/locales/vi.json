@@ -1977,6 +1977,8 @@
         "setting.nvapi_cvv.label": "NVAPI CPU-Visible VRAM (CVV)",
         "setting.pad_first_person.about": "Chuyển camera trong phiên này. Bóp hết một cò thì cả hai tổ hợp nút vẫn dành cho ngắm. Steam Grip dùng lẫy trên bên phải.",
         "setting.pad_first_person.label": "Nút tắt góc nhìn thứ nhất",
+        "setting.panel_corner.about": "Góc màn hình đặt lớp phủ hiệu năng F9.",
+        "setting.panel_corner.label": "Vị trí lớp phủ hiệu năng",
         "setting.panel_opacity.about": "How solid the F9 overlay's background is. Lower lets more of the game show through.",
         "setting.panel_opacity.label": "Performance overlay opacity",
         "setting.panel_scale.about": "Resize the F9 performance overlay and its text. Large sizes shrink to fit the screen.",
