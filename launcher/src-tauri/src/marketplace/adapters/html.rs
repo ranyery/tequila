@@ -694,6 +694,8 @@ pub fn read_detail(own: &mut StoredMod, page: &Page) -> Result<(), FetchError> {
     let html = Html::parse_document(&page.body);
     let base = base_of(&html, &page.url);
     let root = html.root_element();
+    let own_text = without_other_articles(&html);
+    let own_root = own_text.root_element();
     let meta = |name: &str| {
         let selector = format!(r#"meta[property="{name}"][content], meta[name="{name}"][content]"#);
         let meta = html.select(&css(&selector)).next()?;
@@ -728,7 +730,8 @@ pub fn read_detail(own: &mut StoredMod, page: &Page) -> Result<(), FetchError> {
     ]
     .iter()
     .find_map(|selector| {
-        html.select(&css(selector))
+        own_root
+            .select(&css(selector))
             .filter(|part| !is_page_part(*part))
             .max_by_key(|part| text(*part).len())
             .filter(|part| text(*part).len() > 40)
@@ -740,10 +743,10 @@ pub fn read_detail(own: &mut StoredMod, page: &Page) -> Result<(), FetchError> {
     } else if let Some(text) = meta("og:description").or_else(|| meta("description")) {
         own.description_html = describe(&text);
     }
-    let main = html
+    let main = own_root
         .select(&css("main, article"))
         .max_by_key(|part| text(*part).len())
-        .unwrap_or(root);
+        .unwrap_or(own_root);
     let found = pictures(main, &base);
     if !found.is_empty() {
         own.screenshots = found;
@@ -788,13 +791,42 @@ pub fn read_detail(own: &mut StoredMod, page: &Page) -> Result<(), FetchError> {
     }
     for file in &mut own.files {
         file.version = file.version.take().or_else(|| version.clone());
-        // Of one file, the page's hash can only be its own.
+        // Of one file, the page's hash can only be its own. (With more of them nobody knows which.)
         if file.sha256.is_none() && file.name.is_empty() {
-            file.sha256 = sha256_in(&page.body);
+            file.sha256 = only_sha256_in(&page.body);
         }
     }
     own.item.version = version.or(own.item.version.take());
     Ok(())
+}
+
+/// The page without the articles that are not about its mod: beside the one with
+/// the title, or the title itself, they are cards of other mods or comments.
+fn without_other_articles(html: &Html) -> Html {
+    let mut own = html.clone();
+    let titled = |part: ElementRef| part.select(&css("h1")).next().is_some();
+    let articles: Vec<ElementRef> = html.select(&css("article")).collect();
+    let known = articles.iter().any(|article| titled(*article))
+        || articles.len() > 1 && html.select(&css("main")).any(titled);
+    if known {
+        let inside = |article: &ElementRef| {
+            let above = article.ancestors().filter_map(ElementRef::wrap);
+            above.filter(|above| above.value().name() == "article").any(titled)
+        };
+        for other in articles.iter().filter(|article| !titled(**article) && !inside(article)) {
+            if let Some(mut node) = own.tree.get_mut(other.id()) {
+                node.detach();
+            }
+        }
+    }
+    own
+}
+
+/// The SHA-256 of a text that has one, however often.
+fn only_sha256_in(text: &str) -> Option<String> {
+    let text = text.to_ascii_lowercase();
+    let hash = sha256_in(&text)?;
+    sha256_in(&text.replace(&hash, " ")).is_none().then_some(hash)
 }
 
 /// The links to files in a part of a page, with the size and the SHA-256 that
@@ -844,18 +876,37 @@ fn row_of<'a>(element: ElementRef<'a>, alone: &dyn Fn(ElementRef<'a>) -> bool) -
 
 fn fill_from_row(file: &mut ModFile, row: ElementRef) {
     file.sha256 = sha256_in(&row.html());
-    let shown = text(row);
+    let (size, rest) = split_sizes(&text(row).replace(&file.name, " "));
     if file.version.is_none() {
-        let rest = shown.replace(&file.name, " ");
         file.version = split_version(&rest).0;
     }
-    let words: Vec<&str> = shown.split(' ').collect();
-    file.size_bytes = words.windows(2).find_map(|pair| parse_size(&pair.join(" ")));
+    file.size_bytes = size;
     file.date = day_in(row);
 }
 
+/// The first size in `text` ("512.5 KiB", "12MB"), and the text without any: a
+/// size is no version.
+fn split_sizes(text: &str) -> (Option<u64>, String) {
+    let words: Vec<&str> = text.split_whitespace().collect();
+    let size_of = |words: &[&str]| parse_size(words.join(" ").trim_matches(['(', ')', '[', ']', ',']));
+    let (mut size, mut rest, mut at) = (None, Vec::new(), 0);
+    while at < words.len() {
+        let found = [2, 1].into_iter().find_map(|many| Some((many, size_of(words.get(at..at + many)?)?)));
+        if let Some((many, bytes)) = found {
+            size = size.or(Some(bytes));
+            at += many;
+        } else {
+            rest.push(words[at]);
+            at += 1;
+        }
+    }
+    (size, rest.join(" "))
+}
+
 /// The files of a page that gives them only through a button, a check or an
-/// account: known by the names it shows, or one without a name.
+/// account: known by the names it shows, or one without a name. Of several names
+/// only those with a button or a hash of their own are files to choose from. The
+/// others are what is in the download, and all of them lead to this one page.
 fn files_behind(html: &Html, page: &str) -> Vec<ModFile> {
     let behind = |name: String, native: &str| ModFile {
         id: short_hash(native),
@@ -865,6 +916,7 @@ fn files_behind(html: &Html, page: &str) -> Vec<ModFile> {
         ..file_at("", name)
     };
     let mut files: Vec<ModFile> = Vec::new();
+    let mut offered = HashSet::new();
     let names = |element: ElementRef| -> Vec<String> {
         element
             .text()
@@ -885,9 +937,18 @@ fn files_behind(html: &Html, page: &str) -> Vec<ModFile> {
         let mut file = behind(own.clone(), &own);
         let row = row_of(around, &|row| names(row).iter().all(|name| *name == own));
         fill_from_row(&mut file, row);
+        if file.sha256.is_some() || offers_download(row) {
+            offered.insert(file.id.clone());
+        }
         files.push(file);
     }
-    if files.is_empty() && (gated(html) || offers_download(html)) {
+    if files.len() > 1 {
+        files.retain(|file| offered.contains(&file.id));
+        if files.is_empty() {
+            files.push(behind(String::new(), page));
+        }
+    }
+    if files.is_empty() && (gated(html) || offers_download(html.root_element())) {
         files.push(behind(String::new(), page));
     }
     files
@@ -902,12 +963,12 @@ fn gated(html: &Html) -> bool {
     html.select(&css(signs)).next().is_some()
 }
 
-fn offers_download(html: &Html) -> bool {
+fn offers_download(part: ElementRef) -> bool {
     let words = [
         "download", "télécharger", "descargar", "herunterladen", "scarica", "baixar", "pobierz",
         "скачать", "indir", "下载", "下載", "ダウンロード", "다운로드", "تحميل", "تنزيل",
     ];
-    html.select(&css("a, button, input[type=submit]")).any(|button| {
+    part.select(&css("a, button, input[type=submit]")).any(|button| {
         let label = format!("{} {}", text(button), button.attr("value").unwrap_or_default());
         let label = label.to_lowercase();
         label.chars().count() < 80 && words.iter().any(|word| label.contains(word))
@@ -1337,6 +1398,86 @@ mod tests {
         assert_eq!(own.files[0].sha256, Some(two));
         // And a page that offers nothing.
         assert!(detail("<main>Only words about a tent</main>").files.is_empty());
+    }
+
+    /// The rows of an archive's contents, as a page shows them.
+    fn contents() -> String {
+        let rows = [
+            ("leonida_collectibles_addon.asi", "512.5 KiB"),
+            ("main.luau", "219.1 KiB"),
+            ("ui.luau", "182.3KiB"),
+            ("small.lua", "740 B"),
+        ];
+        rows.map(|(name, size)| format!("<li><span>{name}</span><span>{size}</span></li>")).concat()
+    }
+
+    #[test]
+    fn what_is_in_an_archive_is_not_a_choice_of_files() {
+        let page = "https://example.com/mods/1-camp";
+        let contents = contents();
+        // The page has one button for the whole of it.
+        let own = detail(&format!(
+            "<main><h1>Camp (v1.4.0)</h1><button>Download</button><ul>{contents}</ul></main>"
+        ));
+        assert_eq!(own.files.len(), 1);
+        let file = &own.files[0];
+        assert_eq!((file.name.as_str(), file.version.as_deref()), ("", Some("1.4.0")));
+        assert_eq!((file.size_bytes, &file.sha256), (None, &None));
+        assert_eq!(file.delivery, Delivery::Page { url: page.into() });
+
+        // The archive with its own button or hash is the choice, by its name.
+        let hash = "ab".repeat(32);
+        for own_sign in [format!("<code>{hash}</code>"), "<a href='#'>Download</a>".into()] {
+            let own = detail(&format!(
+                "<main><h1>Camp (v1.4.0)</h1><div><b>Camp.zip</b><i>2.3 MiB</i>{own_sign}</div><ul>{contents}</ul></main>"
+            ));
+            assert_eq!(own.files.len(), 1, "{own_sign}");
+            let file = &own.files[0];
+            assert_eq!((file.name.as_str(), file.version.as_deref()), ("Camp.zip", Some("1.4.0")));
+            assert_eq!(file.size_bytes, Some(2_411_724));
+        }
+
+        // Of several hashes nobody knows which is the download's.
+        let other = "cd".repeat(32);
+        let own = detail(&format!("<main>{hash} {other} <button>Download</button><ul>{contents}</ul></main>"));
+        assert_eq!((own.files.len(), &own.files[0].sha256), (1, &None));
+    }
+
+    #[test]
+    fn a_size_is_not_a_version() {
+        assert_eq!(split_sizes("512.5 KiB"), (Some(524_800), String::new()));
+        assert_eq!(split_sizes("Full 1.2 (2.5MB), 3.5 GB"), (Some(2_621_440), "Full 1.2".into()));
+        assert_eq!(split_sizes("v1.1 Full"), (None, "v1.1 Full".into()));
+        // Of a file with a link of its own too.
+        let own = detail(
+            r#"<main><h1>Camp</h1><ul><li>219.1 KiB <a href="/get/full.zip">Get</a></li>
+            <li>1.3, 2.5 MB <a href="/get/lite.zip">Get</a></li></ul></main>"#,
+        );
+        let of = |name: &str| own.files.iter().find(|file| file.name == name).unwrap();
+        assert_eq!((of("full.zip").version.as_deref(), of("full.zip").size_bytes), (None, Some(224_358)));
+        assert_eq!((of("lite.zip").version.as_deref(), of("lite.zip").size_bytes), (Some("1.3"), Some(2_621_440)));
+    }
+
+    #[test]
+    fn the_text_of_another_mod_is_not_this_ones() {
+        let other = "<article><h3>Garage</h3><a rel='author'>Someone else</a><p>Garage keeps every car you own, with far more words than the page's own mod has.</p></article>";
+        let words = "Find what is hidden all over Leonida.";
+        for own in [
+            format!("<main><article><h1>Camp v1.4.0</h1><p>{words}</p></article>{other}</main>"),
+            format!("<main><h1>Camp v1.4.0</h1><p>{words}</p>{other}{other}</main>"),
+        ] {
+            let own = detail(&own);
+            assert!(own.description_html.contains(words), "{}", own.description_html);
+            assert!(!own.description_html.contains("every car"), "{}", own.description_html);
+            assert_eq!((own.item.author.as_str(), own.item.version.as_deref()), ("", Some("1.4.0")));
+        }
+        // Without a title to go by, or with one article under it, the text is where it was.
+        for own in [
+            format!("<h2>Camp</h2><article><p>Short words</p></article>{other}"),
+            format!("<main><h1>Camp</h1>{other}</main>"),
+        ] {
+            assert!(detail(&own).description_html.contains("every car"));
+        }
     }
 
     #[test]
