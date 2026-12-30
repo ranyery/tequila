@@ -497,6 +497,9 @@ nought at `+0x2215C35` or `+0x2215DA9`). Of such a crash the log says where ever
 a vehicle's distances with no model behind them, an interior without bounds, entities and lists that went meanwhile, and the like; each file says which.
 Each compares the code it was written for first and is left out where it differs; the log says so of every one. `LARP_PC_GAME_GUARDS=0`: none of them.
 
+`engine/job_room.rs` gives the engine four times the places for its jobs, and for what is waited for: with 448 of 448 jobs written down it stopped itself
+at `+0x54A19` while much was loaded at once. The log says how many are in use. `LARP_JOB_ROOM=0`: the engine's own numbers.
+
 ## Threads
 
 `system/threads.rs`. The engine lays its threads out for fourteen processors of the console. Here Windows says where they run; only their importance is
