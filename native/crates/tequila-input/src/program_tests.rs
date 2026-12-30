@@ -35,7 +35,7 @@ const REPLACED: [(usize, usize); 10] = [
 ];
 
 /// What the rest of this crate changes in the program, and how many bytes at most.
-const CHANGED_TOO: [(usize, usize, &str); 27] = [
+const CHANGED_TOO: [(usize, usize, &str); 28] = [
     (0x7C_5EE1, 5, "the camera's turn back to the middle in a vehicle"),
     (0xD1_AB6A, 5, "the notch in a PlayStation pad's trigger in vehicles"),
     (0xE4_E3D0, 8, "the camera by the mouse"),
@@ -63,6 +63,7 @@ const CHANGED_TOO: [(usize, usize, &str); 27] = [
     (0x83_CA10, 7, "the PS5's haptics of the engines"),
     (0x112_D920, 12, "the PS5's shaking of a pad"),
     (0x223_4860, 12, "a pad's shaking of tracked vehicles"),
+    (0x4A2_4896, 5, "what the camera shows, for the mouse through a scope"),
 ];
 
 /// With the police radio alone on the speaker: in the place of the choice of the speaker's group, and one more.
@@ -248,6 +249,7 @@ fn everything_finds_its_place_in_the_program() {
             playstation::install_hook(base, size);
             haptics::install(base, size);
             mouselook::install_asked(base);
+            scopelook::install(base, size);
             vehicle::install(base);
             native_actions::install(base);
             mapmark::install(base);

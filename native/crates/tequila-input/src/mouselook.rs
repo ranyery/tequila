@@ -322,7 +322,8 @@ unsafe extern "C" fn look_returned(_rax: u64, slot: *mut u64) {
         let z = unsafe { (block as *const u8).add(at).cast::<f32>().read_unaligned() };
         if z.is_finite() && (0.02..=2.0).contains(&z) { z } else { 1.0 }
     };
-    let (sx, sy) = (zoom(0x30), zoom(0x34));
+    // (Through a scope the title may leave them at 1.)
+    let (sx, sy) = (crate::scopelook::scale(zoom(0x30)), crate::scopelook::scale(zoom(0x34)));
     let inv_y = INVERT_Y.load(Ordering::Relaxed);
     let (dx, dy) = take_delta(block as usize, now_ms);
     if let Some(told) = crate::aim::told() {

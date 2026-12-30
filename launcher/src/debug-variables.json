@@ -1338,6 +1338,7 @@
 {"name": "LARP_SCENE_RESETTLE", "in": "native", "about": "Frames under their hands measure nothing: a measure does not end while they have the controls, and once they have left them it begins again, with the ready and wait steps right before it. LARP_SCENE_RESETTLE=0: it ends in its time all the same, and only one that is still going on begins again, …", "value": "0"},
 {"name": "LARP_SCENE_SHOTS", "in": "native", "about": "The shots go to LARP_SCENE_SHOTS, else the folder of LARP_LOG_FILE, else a scenes folder beside the title's temp folder."},
 {"name": "LARP_SCHED_LOADS", "in": "classic"},
+{"name": "LARP_SCOPE_LOOK", "in": "native", "about": "LARP_SCOPE_LOOK=0 leaves scopes to the title's scales alone; a number from 0.1 to 4 makes the mouse that much faster or slower through one.", "value": "0"},
 {"name": "LARP_SCREENSHOT_DIR", "in": "native", "about": "darner-hle modules/display.rs, GPL-3.0-or-later.) LARP_SCREENSHOT_DIR: darner (its folder screenshots), pictures, captures, or a folder"},
 {"name": "LARP_SCREEN_OVERLAY", "in": "native"},
 {"name": "LARP_SCRIPT_GUARD", "in": "native+classic", "about": "Found by the LinkoArts fork of larp; both as VODKA v0.9.1 answers them (GPL-3.0-or-later). LARP_SCRIPT_GUARD=0 turns all of it off.", "value": "0"},

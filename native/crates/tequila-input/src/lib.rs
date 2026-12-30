@@ -45,6 +45,7 @@ mod program_tests;
 mod prompts;
 mod ps5_trigger;
 mod rumble;
+mod scopelook;
 mod script;
 mod sdl;
 mod stadia;
@@ -275,6 +276,9 @@ pub unsafe fn install(base: usize, host: Host) -> Result<(), String> {
         if !truekeys() {
             mouselook::install_asked(base);
             linearlook::install(base, image.info().size_of_image as usize);
+            if mouselook::installed() {
+                scopelook::install(base, image.info().size_of_image as usize);
+            }
             vehicle::install(base);
             native_actions::install(base);
         }
