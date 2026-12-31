@@ -1739,7 +1739,7 @@ function askedResolution(): string {
 
 /** Auto and the size it stands for: the one chosen in the game's menu, else by this screen. */
 function autoResolutionLabel(): string {
-  const size = autoResolution(config.launch, hardware, gameResolution)
+  const size = autoResolution(config.launch, hardware, gameResolution, resolutionChoices())
   return size ? `Auto (${formatChoiceLabel(size)})` : 'Auto (Desktop)'
 }
 
@@ -1797,7 +1797,7 @@ function renderScaleReadout(mode: string): { share: string; name: string; sizes:
   const preset = RENDER_SCALE_PRESETS.find(p => p.mode === mode)
   const share = `${percentOfMode(mode)}%`
   const name = mode === 'default' ? t('Auto (Quality)') : preset ? t(formatChoiceLabel(mode)) : t('Custom')
-  const output = parseResolution(config.launch.resolution) ?? parseResolution(autoResolution(config.launch, hardware, gameResolution) ?? '')
+  const output = parseResolution(config.launch.resolution) ?? parseResolution(autoResolution(config.launch, hardware, gameResolution, resolutionChoices()) ?? '')
   if (!output) return { share, name, sizes: '', note: '' }
   const nvidia = isNvidiaGpu()
   const drawn = drawnSize(output, scaleOfMode(mode), {

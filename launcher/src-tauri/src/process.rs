@@ -1263,7 +1263,7 @@ fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> 
         child.env(resolution.env.unwrap(), size);
     }
     if let Some(size) = &auto {
-        eprintln!("launcher: Resolution Auto: {size}, the largest of the game's own sizes that fits the screen");
+        eprintln!("launcher: Resolution Auto: {size}, by the screen");
     }
     if launch.dlss_preset != DEFAULT {
         child.env("LARP_DLSS_PRESET", &launch.dlss_preset);

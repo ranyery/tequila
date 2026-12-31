@@ -901,6 +901,7 @@ const titleSizes: readonly [number, number][] = [[3840, 2160], [2560, 1440], [19
 /**
  * What Resolution on Auto comes to (`auto_size` and `output_size` in src-tauri/src/hardware.rs); undefined while the screen is unknown.
  * `inFile`: the Resolution chosen in the game's menu, which counts before the screen.
+ * `offered`: the sizes the Resolution option lists. The screen's own is taken where it is one of them.
  */
 export function autoResolution(
   launch: { console: string; ultrawide: boolean; engine?: string; display?: string },
@@ -910,6 +911,7 @@ export function autoResolution(
     monitors?: readonly { index: number; width: number; height: number }[]
   } | null,
   inFile?: string | null,
+  offered: readonly string[] = [],
 ): string | undefined {
   // (Ultrawide takes the screen's size in the place of one of the game's own.)
   if (inFile && !(launch.ultrawide && titleSizes.some(([w, h]) => `${w}x${h}` === inFile))) return inFile
@@ -920,6 +922,8 @@ export function autoResolution(
   if (!width || !height) return undefined
   if (launch.ultrawide) return `${width}x${height}`
   const most = launch.console === 'series-x' ? 3840 : 1920
+  // Never more pixels than the console's picture (16:9).
+  if (offered.includes(`${width}x${height}`) && width * height <= most * most * 9 / 16) return `${width}x${height}`
   const [w, h] = titleSizes.find(size => size[0] <= Math.min(width, most) && size[1] <= height) ?? titleSizes[titleSizes.length - 1]
   return `${w}x${h}`
 }
