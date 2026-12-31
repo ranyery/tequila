@@ -310,7 +310,7 @@ The rows players change most (each is in its own tab too), then the pinned rows 
 | FRAME GEN TYPE | `frame_generator` | nat-fg |
 | Frame generation pacing | menu `fg_backend` | nat-fg (to be asked) |
 | FSR 4 INT8 MODEL | menu `fsr4_int8` | works |
-| Frame gen paused in cutscenes | menu `cutscene_gate` | nat-fg (to be asked) |
+| Frame gen paused in cutscenes | `cutscene_gate` | works |
 | FRAME GEN PAUSED IN MOVIES | menu `movie_gate` | nat-fg (to be asked) |
 
 ### Compatibility mods

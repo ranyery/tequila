@@ -115,6 +115,7 @@ export const nativeOnlyFields: string[] = [
   // Upscaling / DLSS / FSR / Neural Rendering (Native)
   'dlss_preset',
   'fsr4_int8',
+  'cutscene_gate',
   'nr_passes',
   'nr_color_tone',
   // Ray Tracing & Lighting (Native)
@@ -1015,6 +1016,7 @@ export const frameGenFields: string[] = [
   'frame_generation',
   'frame_generator',
   'fgFillGaps',
+  'cutscene_gate',
   'optiscalerXefg',
   'optiscalerXefgMultiplier',
   'useMfgUnlocker',

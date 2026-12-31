@@ -225,11 +225,16 @@ fn holds(unlocker: bool, other: u32) -> &'static str {
     }
 }
 
-/// None are made while a cutscene plays, if the player wants that.
+/// No pictures are generated while a cutscene plays, if the player wants that (`LARP_CUTSCENE_GATE=1`, the setting `cutscene_gate`).
 static NOT_IN_CUTSCENES: AtomicBool = AtomicBool::new(false);
 
 pub(crate) fn rest_in_cutscenes(on: bool) {
     NOT_IN_CUTSCENES.store(on, Relaxed);
+}
+
+#[cfg(test)]
+pub(crate) fn rests_in_cutscenes() -> bool {
+    NOT_IN_CUTSCENES.load(Relaxed)
 }
 
 /// What it does now, for the menu.

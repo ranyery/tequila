@@ -205,7 +205,7 @@
 {"name": "LARP_CULL_FIRST", "in": "classic", "about": "The title's culling on the card never runs without its pipelines (LARP_CULL_FIRST, on)"},
 {"name": "LARP_CULL_TRACE", "in": "classic", "about": "LARP_CULL_TRACE=1 (opt-in, off): once a second, one INFO line (cull trace) with the work the layer itself left out or drew otherwise than the title asked that second, by reason.", "value": "1"},
 {"name": "LARP_CUTSCENE_BARS", "in": "native", "about": "The engine's black bars above and below its cutscenes, left out if the player wants (LARP_CUTSCENE_BARS=0, F1's \"Black bars in cutscenes\").", "value": "0"},
-{"name": "LARP_CUTSCENE_GATE", "in": "native", "about": "Darner's F1 > Frame generation and Display and info rows the base had not (darner run sets their variables: apps/darner/src/display_rows.rs)."},
+{"name": "LARP_CUTSCENE_GATE", "in": "native", "about": "No pictures are generated while a cutscene plays, if the player wants that (LARP_CUTSCENE_GATE=1, the setting cutscene_gate).", "value": "1"},
 {"name": "LARP_CUT_LOG", "in": "classic", "about": "LARP_CUT_LOG=1 (off): what a camera cut or a change of mode does to the frames after it.", "value": "1"},
 {"name": "LARP_CUT_PSO_PRELOAD", "in": "classic", "about": "Scheduling and input switches do not change a PSO (hodenbaer #1201)."},
 {"name": "LARP_CUT_WAKE", "in": "classic", "about": "LARP_CUT_WAKE (default on)"},

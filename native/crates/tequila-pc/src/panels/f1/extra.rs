@@ -1285,10 +1285,6 @@ pub(super) fn set(s: &mut State, i: usize, to: usize) {
         crate::engine::cutscene_bars::show(value == "1");
         return;
     }
-    if o.key == "cutscene_gate" {
-        crate::render::generate::rest_in_cutscenes(value == "1");
-        return;
-    }
     if live_row(o.key) {
         set_live_row(s, o, to);
         tracing::info!("settings       menu: {} -> {}", o.key, name(o.values[to].1));

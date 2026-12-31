@@ -797,7 +797,7 @@ Classic does not install this menu. F1 is just a key name in C/larp-game/src/pro
 | `F1 / frame_generator` | F1 Frames | — | P/panels/f1/look.rs:309, N/larp-game/src/settings.rs:888 | differs — uses frame_generator (see main row) |
 | `F1 / fg_backend` | F1 Frames | — | P/panels/f1/look.rs:309, P/panels/f1/base/ready.rs:19 | differs — fixed or informational, no local change |
 | `F1 / fsr4_int8` | F10 Native · F1 Frames | — | P/panels/f1/look.rs:309, N/larp-game/src/settings.rs:1297 | differs — additional native setting, next start · LARP_FSR4_INT8 |
-| `F1 / cutscene_gate` | F1 Frames | — | P/panels/f1/look.rs:309, P/panels/f1/base/ready.rs:66 | differs — menu, input or preset action |
+| `F1 / cutscene_gate` | F10 Upscaling · F1 Frames | — | P/panels/f1/look.rs:310, P/panels/f1/base/begin.rs:112, N/larp-game/src/settings.rs:2363 | differs — additional native setting, live · LARP_CUTSCENE_GATE · an older choice moves here from the menu's file |
 | `F1 / movie_gate` | F1 Frames | — | P/panels/f1/look.rs:309, P/panels/f1/base/ready.rs:20 | differs — fixed or informational, no local change |
 | `F1 / mfg_unlocker` | F1 Frames | — | P/panels/f1/look.rs:310, P/panels/f1/base/ready.rs:21 | differs — fixed or informational, no local change |
 | `F1 / force_mfg_rtx40` | F1 Frames | — | P/panels/f1/look.rs:310, P/panels/f1/base/ready.rs:22 | differs — fixed or informational, no local change |

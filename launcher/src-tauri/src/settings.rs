@@ -167,7 +167,7 @@ scene_levels!(
 );
 
 /// Upscaling, FSR 4 and DLSS 5 neural rendering rows that only the native version keeps.
-fn native_upscaling() -> [FileSetting; 4] {
+fn native_upscaling() -> [FileSetting; 5] {
     use title::Choice;
     const fn c(text: &'static str, value: f64) -> Choice {
         Choice { text, value }
@@ -195,6 +195,13 @@ fn native_upscaling() -> [FileSetting; 4] {
             "fsr4_int8",
             "FSR 4 INT8 model",
             "FSR with your own amd_fidelityfx_upscaler_dx12.dll from the folder fsr4-int8 beside settings.ini in the place of AMD's. Applies at the next launch.",
+            SWITCH,
+            "off",
+        ),
+        native(
+            "cutscene_gate",
+            "Frame gen paused in cutscenes",
+            "Frame generation pauses while a cutscene plays and comes back when it ends, so its sound and timing stay right. Game build 1.0.2.1 only.",
             SWITCH,
             "off",
         ),
@@ -2453,6 +2460,7 @@ mod tests {
             ("stretch", "on"),
             ("pause_bars", "off"),
             ("cutscene_bars", "off"),
+            ("cutscene_gate", "on"),
             ("preload_workers", "8"),
             ("adapter", "2"),
             ("rr_preset", "e"),
