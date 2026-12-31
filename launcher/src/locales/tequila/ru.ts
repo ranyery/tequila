@@ -712,7 +712,7 @@ export default {
   "Performance overlay key": "Клавиша панели производительности",
   "Goes through Off, Mini, Simple and Full. The key does nothing else in the game then. Off: no key.": "Переключает: Выкл, Мини, Краткая и Полная. Больше эта клавиша в игре ничего не делает. Выкл: без клавиши.",
   "First-person key": "Клавиша вида от первого лица",
-  "Choose Off to free F7 for another action.": "Выберите «Выкл.», чтобы освободить F7 для другого действия.",
+  "Switches between first and third person. The key does nothing else in the game then. Off: no key.": "Переключает вид от первого и от третьего лица. Больше эта клавиша в игре ничего не делает. Выкл: без клавиши.",
   "Open Tequila menu with controller": "Открывать меню Tequila с геймпада",
   "A combination of controller buttons opens and closes Tequila's menu (F10). From the next start.": "Сочетание кнопок геймпада открывает и закрывает меню Tequila (F10). Со следующего запуска.",
   "Controller button combination": "Сочетание кнопок геймпада",

@@ -872,10 +872,14 @@ fn f10_gives_the_overlay_another_key_and_passes_over_those_that_are_taken() {
     // F7 has the camera.
     next(&mut m, "overlay_key");
     assert!(is(0x77) && std::fs::read_to_string(&file).unwrap().contains("overlay_key = f8"));
-    // Freed (default, F7, Off), it is to be had, and the camera's no more.
+    // The camera's row passes over the overlay's key, now F8.
+    let camera = crate::panels::is_first_person_key;
+    settings::choose("first_person_key", settings::named("first_person_key", "f7").unwrap()).unwrap();
     next(&mut m, "first_person_key");
-    next(&mut m, "first_person_key");
-    assert!(!crate::panels::first_person_key());
+    assert!(camera(0x78) && std::fs::read_to_string(&file).unwrap().contains("first_person_key = f9"));
+    // Off, F7 is to be had, and the camera's no more.
+    settings::choose("first_person_key", settings::named("first_person_key", "off").unwrap()).unwrap();
+    assert!(!camera(0x76) && !camera(0x78));
     settings::choose("overlay_key", settings::named("overlay_key", "f6").unwrap()).unwrap();
     next(&mut m, "overlay_key");
     assert!(is(0x76));
@@ -885,7 +889,7 @@ fn f10_gives_the_overlay_another_key_and_passes_over_those_that_are_taken() {
     press(&mut m, f1::TOGGLE);
     std::fs::write(&file, "[picture]\n").unwrap();
     settings::load(file);
-    assert!(is(0x78) && crate::panels::first_person_key());
+    assert!(is(0x78) && camera(0x76));
     std::fs::remove_dir_all(folder).unwrap();
 }
 

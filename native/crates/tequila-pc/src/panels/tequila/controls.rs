@@ -604,6 +604,9 @@ impl Menu {
             _ if crate::panels::is_overlay_key(vk.into()) => {
                 format!("{} is the performance overlay's key (Interface page).", mnk::vk_name(vk))
             }
+            _ if crate::panels::is_first_person_key(vk.into()) => {
+                format!("{} is the first-person key (Camera & World page).", mnk::vk_name(vk))
+            }
             _ => {
                 let name = mnk::vk_name(vk);
                 match mnk::set_binding(control.key, Some(vk)) {

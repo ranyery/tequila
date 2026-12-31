@@ -512,7 +512,7 @@ export default {
   "Performance overlay key": "Phím lớp phủ hiệu năng",
   "Goes through Off, Mini, Simple and Full. The key does nothing else in the game then. Off: no key.": "Chuyển lần lượt qua Tắt, Nhỏ gọn, Đơn giản và Đầy đủ. Khi đó phím sẽ không thực hiện tác vụ khác trong game. Tắt: không dùng phím.",
   "First-person key": "Phím góc nhìn thứ nhất",
-  "Choose Off to free F7 for another action.": "Chọn Tắt để giải phóng F7 cho hành động khác.",
+  "Switches between first and third person. The key does nothing else in the game then. Off: no key.": "Chuyển giữa góc nhìn thứ nhất và thứ ba. Khi đó phím sẽ không thực hiện tác vụ khác trong game. Tắt: không dùng phím.",
   "Balanced requires a newer TEQUILA core. Update or choose Fast or Full.": "Cân bằng cần lõi TEQUILA mới hơn. Hãy cập nhật hoặc chọn Nhanh hoặc Đầy đủ.",
   "TEQUILA core": "Lõi TEQUILA",
   " Your previous TEQUILA saves were kept in {0}.": " Tệp lưu TEQUILA trước đó của bạn được giữ trong {0}.",

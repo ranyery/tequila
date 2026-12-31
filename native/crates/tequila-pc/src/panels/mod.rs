@@ -55,11 +55,12 @@ pub(crate) struct Pane {
 static OPEN: AtomicBool = AtomicBool::new(false);
 /// How much there is of the figures: none, how fast the game runs, all.
 static FIGURES: AtomicU8 = AtomicU8::new(0);
-/// The key that goes through the sizes of the figures, by Windows' number for it (0: none), and whether F7 changes the camera: `overlay_key` and
+/// The key that goes through the sizes of the figures and the one that changes the camera, by Windows' number for them (0: none): `overlay_key` and
 /// `first_person_key` in the settings.
 static OVERLAY_KEY: AtomicU8 = AtomicU8::new(USUAL_OVERLAY_KEY);
 const USUAL_OVERLAY_KEY: u8 = 0x78;
-static FIRST_PERSON_KEY: AtomicBool = AtomicBool::new(true);
+static FIRST_PERSON_KEY: AtomicU8 = AtomicU8::new(USUAL_FIRST_PERSON_KEY);
+const USUAL_FIRST_PERSON_KEY: u8 = 0x76;
 /// The size of the pictures the panels lie over: width, height.
 static PICTURE: AtomicU64 = AtomicU64::new(0);
 /// Something lies over them.
@@ -168,9 +169,22 @@ pub(crate) fn is_overlay_key(vk: usize) -> bool {
     vk != 0 && vk == usize::from(OVERLAY_KEY.load(Relaxed))
 }
 
-/// Whether F7 is for the camera, and nobody else's.
+/// Whether this key is the camera's.
+pub(crate) fn is_first_person_key(vk: usize) -> bool {
+    vk != 0 && vk == usize::from(FIRST_PERSON_KEY.load(Relaxed))
+}
+
+/// Whether that is F7, as it usually is.
 pub(crate) fn first_person_key() -> bool {
-    FIRST_PERSON_KEY.load(Relaxed)
+    is_first_person_key(USUAL_FIRST_PERSON_KEY.into())
+}
+
+/// Whether the camera's key is taken here: as the overlay's ([`for_overlay`]), but an open imported menu has every key. F7 goes on to the window
+/// while no menu is open, as it always did; any other key would do there what it usually does (F5, F6 and F8 are the mouse's and the car's).
+fn for_first_person(vk: usize, menu_open: bool, imported: bool) -> bool {
+    is_first_person_key(vk)
+        && !(imported && (menu_open || (0x70..=0x73).contains(&vk)))
+        && if menu_open { (0x70..=0x7B).contains(&vk) } else { vk != usize::from(USUAL_FIRST_PERSON_KEY) }
 }
 
 /// Whether the overlay's key is for the overlay now: the imported menu keeps F1 to F4, and an open menu every key but those with an F.
@@ -223,7 +237,6 @@ pub(crate) fn message(message: u32, wparam: usize, lparam: isize) -> bool {
     const F2: usize = 0x71;
     const F3: usize = 0x72;
     const F4: usize = 0x73;
-    const F7: usize = 0x76;
     const F9: usize = 0x78;
     const F10: usize = 0x79;
     const F11: usize = 0x7A;
@@ -283,7 +296,7 @@ pub(crate) fn message(message: u32, wparam: usize, lparam: isize) -> bool {
         // (With nothing to dismiss the key is the game's.)
         WM_KEYDOWN if ours && wparam == F11 && !again && tequila::dismiss() => true,
         // (Also with the menu open.)
-        WM_KEYDOWN if ours && wparam == F7 && first_person_key() && open() && !tequila::others() => {
+        WM_KEYDOWN if ours && for_first_person(wparam, open(), tequila::others()) => {
             if !again {
                 settings::change_first_person();
             }
@@ -722,14 +735,14 @@ mod tests {
     }
 
     #[test]
-    fn the_overlays_key_is_the_one_chosen_and_f7_can_be_freed() {
+    fn the_overlays_and_the_cameras_keys_are_the_ones_chosen() {
         use larp_game::settings::Target;
         const F7: usize = 0x76;
         const F9: usize = 0x78;
         const PAGE_UP: usize = 0x21;
         let _one = settings::alone();
         let key = |vk: Option<f64>| tequila::settings_are(Target::OverlayKey, vk);
-        assert!(is_overlay_key(F9) && !is_overlay_key(F7) && first_person_key());
+        assert!(is_overlay_key(F9) && !is_overlay_key(F7) && is_first_person_key(F7));
         key(Some(F7 as f64));
         assert!(is_overlay_key(F7) && !is_overlay_key(F9), "F9 is free");
         assert!(for_overlay(F7, true, false) && for_overlay(F7, false, true));
@@ -743,10 +756,22 @@ mod tests {
         assert!((0..=0xff).all(|vk| !is_overlay_key(vk)), "no key at all");
         key(None);
         assert!(is_overlay_key(F9));
-        tequila::settings_are(Target::FirstPersonKey, Some(0.0));
-        assert!(!first_person_key());
-        tequila::settings_are(Target::FirstPersonKey, None);
-        assert!(first_person_key());
+        const F8: usize = 0x77;
+        let camera = |vk: Option<f64>| tequila::settings_are(Target::FirstPersonKey, vk);
+        // F7 is the window's own affair until a menu is open.
+        assert!(!for_first_person(F7, false, false) && for_first_person(F7, true, false) && !for_first_person(F7, true, true));
+        camera(Some(F8 as f64));
+        assert!(is_first_person_key(F8) && !is_first_person_key(F7), "F7 is free");
+        assert!(for_first_person(F8, false, false) && for_first_person(F8, true, false) && for_first_person(F8, false, true));
+        assert!(!for_first_person(F8, true, true));
+        camera(Some(PAGE_UP as f64));
+        assert!(for_first_person(PAGE_UP, false, false) && !for_first_person(PAGE_UP, true, false));
+        camera(Some(f64::from(0x70)));
+        assert!(for_first_person(0x70, false, false) && !for_first_person(0x70, false, true));
+        camera(Some(0.0));
+        assert!((0..=0xff).all(|vk| !is_first_person_key(vk)), "no key at all");
+        camera(None);
+        assert!(is_first_person_key(F7));
     }
 
     #[test]

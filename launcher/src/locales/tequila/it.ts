@@ -712,7 +712,7 @@ export default {
   "Performance overlay key": "Tasto del pannello delle prestazioni",
   "Goes through Off, Mini, Simple and Full. The key does nothing else in the game then. Off: no key.": "Passa tra Disattivato, Mini, Semplice e Completo. Il tasto non fa più altro nel gioco. Disattivato: nessun tasto.",
   "First-person key": "Tasto prima persona",
-  "Choose Off to free F7 for another action.": "Scegli Disattivato per liberare F7 per un’altra azione.",
+  "Switches between first and third person. The key does nothing else in the game then. Off: no key.": "Passa dalla prima alla terza persona e viceversa. Il tasto non fa più altro nel gioco. Disattivato: nessun tasto.",
   "Open Tequila menu with controller": "Apri il menu di Tequila con il controller",
   "A combination of controller buttons opens and closes Tequila's menu (F10). From the next start.": "Una combinazione di pulsanti del controller apre e chiude il menu di Tequila (F10). Dal prossimo avvio.",
   "Controller button combination": "Combinazione di pulsanti del controller",

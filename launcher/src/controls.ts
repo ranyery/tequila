@@ -1251,10 +1251,6 @@ export const segmentedTitleControls: Record<string, SegmentedOption[]> = {
     { value: 'always', label: 'Always' },
     { value: 'off', label: 'Off' },
   ],
-  first_person_key: [
-    { value: 'default', label: 'F7', matches: ['default', 'f7'] },
-    { value: 'off', label: 'Off' },
-  ],
   aspect_ratio: [
     { value: 'default', label: '16:9', matches: ['default', '16:9'] },
     { value: '16:10', label: '16:10' },

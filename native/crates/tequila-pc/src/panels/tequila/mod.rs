@@ -46,7 +46,7 @@ pub(crate) fn settings_are(which: larp_game::settings::Target, value: Option<f64
             None => perf::reset_size(),
         },
         Target::OverlayKey => super::OVERLAY_KEY.store(value.map_or(super::USUAL_OVERLAY_KEY, |vk| vk as u8), Relaxed),
-        Target::FirstPersonKey => super::FIRST_PERSON_KEY.store(value != Some(0.0), Relaxed),
+        Target::FirstPersonKey => super::FIRST_PERSON_KEY.store(value.map_or(super::USUAL_FIRST_PERSON_KEY, |vk| vk as u8), Relaxed),
         _ => {}
     }
 }

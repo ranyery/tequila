@@ -712,7 +712,7 @@ export default {
   "Performance overlay key": "Performans göstergesi tuşu",
   "Goes through Off, Mini, Simple and Full. The key does nothing else in the game then. Off: no key.": "Kapalı, Mini, Basit ve Tam arasında geçiş yapar. Tuş oyunda artık başka bir şey yapmaz. Kapalı: tuş yok.",
   "First-person key": "Birinci şahıs tuşu",
-  "Choose Off to free F7 for another action.": "F7 tuşunu başka bir eyleme ayırmak için Kapalı seçeneğini seçin.",
+  "Switches between first and third person. The key does nothing else in the game then. Off: no key.": "Birinci ve üçüncü şahıs arasında geçiş yapar. Tuş oyunda artık başka bir şey yapmaz. Kapalı: tuş yok.",
   "Open Tequila menu with controller": "Tequila menüsünü oyun kumandasıyla aç",
   "A combination of controller buttons opens and closes Tequila's menu (F10). From the next start.": "Kumandadaki bir düğme birleşimi Tequila menüsünü (F10) açar ve kapatır. Sonraki başlatmadan itibaren.",
   "Controller button combination": "Kumanda düğme birleşimi",

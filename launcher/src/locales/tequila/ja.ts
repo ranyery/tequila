@@ -712,7 +712,7 @@ export default {
   "Performance overlay key": "パフォーマンスオーバーレイの切り替えキー",
   "Goes through Off, Mini, Simple and Full. The key does nothing else in the game then. Off: no key.": "オフ、ミニ、簡易、完全の順に切り替えます。設定したキーはゲーム内の他の操作には使われません。オフ：キーなし。",
   "First-person key": "一人称視点のキー",
-  "Choose Off to free F7 for another action.": "オフにすると F7 を別の操作に使えます。",
+  "Switches between first and third person. The key does nothing else in the game then. Off: no key.": "一人称視点と三人称視点を切り替えます。設定したキーはゲーム内の他の操作には使われません。オフ：キーなし。",
   "Open Tequila menu with controller": "コントローラーで Tequila メニューを開く",
   "A combination of controller buttons opens and closes Tequila's menu (F10). From the next start.": "コントローラーのボタンの組み合わせで Tequila メニュー（F10）を開閉します。次回起動から有効です。",
   "Controller button combination": "コントローラーのボタンの組み合わせ",

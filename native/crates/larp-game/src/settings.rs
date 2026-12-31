@@ -2064,9 +2064,9 @@ pub const SETTINGS: &[Setting] = &[
         key: "first_person_key",
         page: Page::Picture,
         label: "First-person key",
-        about: "Choose Off to free F7 for another action.",
+        about: "Switches between first and third person. The key does nothing else then. Off: no key.",
         target: Target::FirstPersonKey,
-        choices: &[c("f7", 0x76 as f64), c("off", 0.0)],
+        choices: OVERLAY_KEYS,
         when: When::Now,
         env: Some("LARP_FIRST_PERSON_KEY"),
     },
@@ -2496,6 +2496,8 @@ mod tests {
         let vk = |text: &str| keys.iter().find(|c| c.text == text).map(|c| c.value);
         assert_eq!([vk("f1"), vk("f9"), vk("off"), vk("f10"), vk("f11"), vk("f12")], [Some(112.0), Some(120.0), Some(0.0), None, None, None]);
         assert!(keys.iter().enumerate().all(|(i, a)| keys[..i].iter().all(|b| a.value != b.value)), "each key once");
+        // The camera has the same ones to choose from.
+        assert_eq!(of("first_person_key").choices.iter().map(|c| (c.text, c.value)).collect::<Vec<_>>(), keys.iter().map(|c| (c.text, c.value)).collect::<Vec<_>>());
     }
 
     /// Tequila's table, as its own crate has it.

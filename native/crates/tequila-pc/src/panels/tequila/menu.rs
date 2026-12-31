@@ -346,8 +346,8 @@ fn taken(def: &Setting, to: Pick) -> bool {
     let vk = to.map_or(0, |i| def.choices[i].value as u8);
     match def.target {
         _ if vk == 0 => false,
-        Target::OverlayKey => crate::screenshot::is_key(vk.into()) || (vk == 0x76 && crate::panels::first_person_key()) || bound(vk),
-        Target::FirstPersonKey => crate::panels::is_overlay_key(vk.into()),
+        Target::OverlayKey => crate::screenshot::is_key(vk.into()) || crate::panels::is_first_person_key(vk.into()) || bound(vk),
+        Target::FirstPersonKey => crate::screenshot::is_key(vk.into()) || crate::panels::is_overlay_key(vk.into()) || bound(vk),
         _ => false,
     }
 }

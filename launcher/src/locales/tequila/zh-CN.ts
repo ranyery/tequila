@@ -1415,7 +1415,7 @@ export default {
   "Performance overlay key": "性能面板快捷键",
   "Goes through Off, Mini, Simple and Full. The key does nothing else in the game then. Off: no key.": "在关闭、迷你、精简和完整之间循环切换。该按键在游戏中不再有其他作用。关闭：不使用按键。",
   "First-person key": "第一人称按键",
-  "Choose Off to free F7 for another action.": "选择关闭，即可将 F7 用于其他操作。",
+  "Switches between first and third person. The key does nothing else in the game then. Off: no key.": "在第一人称和第三人称之间切换。该按键在游戏中不再有其他作用。关闭：不使用按键。",
   "Ray Tracing": "光线追踪",
   "F10 menu style": "F10 菜单风格",
   "Tequila: translucent Liquid Glass menu (default). Game: dark monochrome style matching the game's own pause and settings menu. Applies immediately.": "Tequila：半透明液态玻璃菜单（默认）。Game：匹配游戏原生暂停与设置菜单的深色单色风格。立即生效。",

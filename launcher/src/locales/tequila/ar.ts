@@ -712,7 +712,7 @@ export default {
   "Performance overlay key": "مفتاح تراكب الأداء",
   "Goes through Off, Mini, Simple and Full. The key does nothing else in the game then. Off: no key.": "يتنقل بين معطّل ومصغّر وبسيط وكامل. لا يفعل المفتاح عندها أي شيء آخر في اللعبة. معطّل: بلا مفتاح.",
   "First-person key": "مفتاح منظور الشخص الأول",
-  "Choose Off to free F7 for another action.": "اختر إيقاف لاستخدام F7 لإجراء آخر.",
+  "Switches between first and third person. The key does nothing else in the game then. Off: no key.": "يبدّل بين منظور الشخص الأول والشخص الثالث. لا يفعل المفتاح عندها أي شيء آخر في اللعبة. معطّل: بلا مفتاح.",
   "Open Tequila menu with controller": "فتح قائمة Tequila بذراع التحكم",
   "A combination of controller buttons opens and closes Tequila's menu (F10). From the next start.": "تفتح مجموعة أزرار في ذراع التحكم قائمة Tequila ‏(F10) وتغلقها. ابتداءً من التشغيل التالي.",
   "Controller button combination": "مجموعة أزرار ذراع التحكم",

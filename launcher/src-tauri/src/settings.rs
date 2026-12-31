@@ -609,7 +609,6 @@ fn overlay() -> [FileSetting; 3] {
         Choice { text, value }
     }
     const MODES: &[Choice] = &[c("off", 0.0), c("mini", 1.0), c("simple", 2.0), c("full", 3.0)];
-    const F7: &[Choice] = &[c("f7", 118.0), c("off", 0.0)];
     const KEYS: &[Choice] = &[
         c("f1", 112.0), c("f2", 113.0), c("f3", 114.0), c("f4", 115.0), c("f5", 116.0), c("f6", 117.0), c("f7", 118.0), c("f8", 119.0), c("f9", 120.0),
         c("insert", 45.0), c("home", 36.0), c("end", 35.0), c("pageup", 33.0), c("pagedown", 34.0), c("pause", 19.0), c("scrolllock", 145.0), c("off", 0.0),
@@ -629,7 +628,7 @@ fn overlay() -> [FileSetting; 3] {
             KEYS,
             "f9",
         ),
-        native("first_person_key", "First-person key", "Choose Off to free F7 for another action.", F7, "f7"),
+        native("first_person_key", "First-person key", "Switches between first and third person. The key does nothing else in the game then. Off: no key.", KEYS, "f7"),
     ]
 }
 

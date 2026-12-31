@@ -712,7 +712,7 @@ export default {
   "Performance overlay key": "성능 오버레이 단축키",
   "Goes through Off, Mini, Simple and Full. The key does nothing else in the game then. Off: no key.": "끄기, 미니, 간단히, 최고 순서로 전환합니다. 지정한 키는 게임에서 다른 동작을 하지 않습니다. 끄기: 단축키 없음.",
   "First-person key": "1인칭 시점 키",
-  "Choose Off to free F7 for another action.": "끄기를 선택하면 F7을 다른 동작에 사용할 수 있습니다.",
+  "Switches between first and third person. The key does nothing else in the game then. Off: no key.": "1인칭과 3인칭 시점을 전환합니다. 지정한 키는 게임에서 다른 동작을 하지 않습니다. 끄기: 단축키 없음.",
   "Open Tequila menu with controller": "컨트롤러로 Tequila 메뉴 열기",
   "A combination of controller buttons opens and closes Tequila's menu (F10). From the next start.": "컨트롤러 버튼 조합으로 Tequila 메뉴(F10)를 열고 닫습니다. 다음 실행부터 적용됩니다.",
   "Controller button combination": "컨트롤러 버튼 조합",

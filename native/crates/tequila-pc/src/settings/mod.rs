@@ -1165,6 +1165,7 @@ fn look_at_keys() {
             && !crate::panels::f1::has_f3()
             && !crate::panels::is_overlay_key(VK_F3.into())
             && !crate::panels::open()
+            && !crate::panels::is_first_person_key(0x72)
             && !tequila_input::mnk::capturing_rebind()
             && !down(VK_MENU)
             && !tequila_input::mnk::bound_keys().iter().any(|(_, keys)| keys.contains(&(VK_F3 as u8)))

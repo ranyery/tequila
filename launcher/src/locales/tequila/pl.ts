@@ -712,7 +712,7 @@ export default {
   "Performance overlay key": "Klawisz nakładki wydajności",
   "Goes through Off, Mini, Simple and Full. The key does nothing else in the game then. Off: no key.": "Przełącza kolejno: Wył., Mini, Prosta i Pełna. Klawisz nie robi wtedy w grze nic innego. Wył.: brak klawisza.",
   "First-person key": "Klawisz widoku FPP",
-  "Choose Off to free F7 for another action.": "Wybierz Wył., aby zwolnić F7 dla innej czynności.",
+  "Switches between first and third person. The key does nothing else in the game then. Off: no key.": "Przełącza między widokiem pierwszo- i trzecioosobowym. Klawisz nie robi wtedy w grze nic innego. Wył.: brak klawisza.",
   "Open Tequila menu with controller": "Otwieranie menu Tequila kontrolerem",
   "A combination of controller buttons opens and closes Tequila's menu (F10). From the next start.": "Kombinacja przycisków kontrolera otwiera i zamyka menu Tequila (F10). Od następnego uruchomienia.",
   "Controller button combination": "Kombinacja przycisków kontrolera",
