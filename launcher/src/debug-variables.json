@@ -614,6 +614,7 @@
 {"name": "LARP_MENU_FPS", "in": "native"},
 {"name": "LARP_MENU_FRAMEGEN", "in": "native"},
 {"name": "LARP_MENU_GRAPHS", "in": "native", "about": "F1 as a box in the middle, or a column down the left edge (anth_iv, 12-17)."},
+{"name": "LARP_MENU_KEY", "in": "native"},
 {"name": "LARP_MENU_LAYOUT", "in": "native", "about": "middle, left or right (the menu's file, else LARP_MENU_LAYOUT)."},
 {"name": "LARP_MENU_MOUSE", "in": "native", "about": "Darner's Controls rows (its F1 menu): MOUSE CAPTURE, DIRECT MOUSE AIM, MAP KEY SPEED (live), ENGLISH KEYBOARD, OTHER CONTROLLERS and STADIA CONTROLLER."},
 {"name": "LARP_MENU_PAINT_OFF_PRESENT", "in": "classic", "about": "Whether the settings menu is painted on a thread of its own, its last picture showing meanwhile (LARP_MENU_PAINT_OFF_PRESENT, default on)."},

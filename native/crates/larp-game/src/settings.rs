@@ -156,6 +156,8 @@ pub enum Target {
     OverlayMode,
     /// A key of the program's own, by Windows' number for it (0: none), and which it is unless chosen.
     OverlayKey,
+    /// ... and the one that opens the menu, which there always is.
+    MenuKey,
     FirstPersonKey,
     /// The title's own 1P/3P button prompt: 0 as the title has it (none), 1 offered from the start on.
     FirstPersonPrompt,
@@ -299,6 +301,7 @@ impl Target {
             Target::PanelSide => Some("left"),
             Target::OverlayMode => Some("launcher"),
             Target::OverlayKey => Some("f9"),
+            Target::MenuKey => Some("f10"),
             Target::FirstPersonKey => Some("f7"),
             Target::FirstPersonPrompt => Some("off"),
             Target::BeerRr => Some("off"),
@@ -365,6 +368,7 @@ impl Target {
             | Target::PanelSide
             | Target::OverlayMode
             | Target::OverlayKey
+            | Target::MenuKey
             | Target::FirstPersonKey
             | Target::FirstPersonPrompt
             | Target::BeerRr
@@ -828,6 +832,27 @@ const OVERLAY_KEYS: &[Choice] = &[
     c("pause", 0x13 as f64),
     c("scrolllock", 0x91 as f64),
     c("off", 0.0),
+];
+
+/// The keys that the menu can have: those, and F10. (There is no "off": nobody would find the way back.)
+const MENU_KEYS: &[Choice] = &[
+    c("f1", 0x70 as f64),
+    c("f2", 0x71 as f64),
+    c("f3", 0x72 as f64),
+    c("f4", 0x73 as f64),
+    c("f5", 0x74 as f64),
+    c("f6", 0x75 as f64),
+    c("f7", 0x76 as f64),
+    c("f8", 0x77 as f64),
+    c("f9", 0x78 as f64),
+    c("f10", 0x79 as f64),
+    c("insert", 0x2d as f64),
+    c("home", 0x24 as f64),
+    c("end", 0x23 as f64),
+    c("pageup", 0x21 as f64),
+    c("pagedown", 0x22 as f64),
+    c("pause", 0x13 as f64),
+    c("scrolllock", 0x91 as f64),
 ];
 
 /// Shares of the whole.
@@ -2095,6 +2120,16 @@ pub const SETTINGS: &[Setting] = &[
         env: Some("LARP_OVERLAY_KEY"),
     },
     Setting {
+        key: "menu_key",
+        page: Page::Picture,
+        label: "Menu key",
+        about: "Opens and closes this menu. While something else has the key, it is F10.",
+        target: Target::MenuKey,
+        choices: MENU_KEYS,
+        when: When::Now,
+        env: Some("LARP_MENU_KEY"),
+    },
+    Setting {
         key: "first_person_key",
         page: Page::Picture,
         label: "First-person key",
@@ -2542,6 +2577,19 @@ mod tests {
     #[allow(dead_code)]
     #[path = "../../../../../../crates/larp-game/src/settings.rs"]
     mod tequila;
+
+    #[test]
+    fn the_menu_always_has_a_key() {
+        let of = |key: &str| SETTINGS.iter().find(|s| s.key == key).unwrap();
+        let def = of("menu_key");
+        assert_eq!((def.target, def.target.layer_default(), def.env, def.when), (Target::MenuKey, Some("f10"), Some("LARP_MENU_KEY"), When::Now));
+        assert!(!def.target.in_block() && !def.at_launch() && !def.ini_only());
+        assert!(def.label.len() < 32 && lines(def.about, 74) <= 2);
+        // The overlay's keys and F10, without "off".
+        let keys = |def: &Setting, but: &str| def.choices.iter().filter(|c| c.text != but).map(|c| (c.text, c.value)).collect::<Vec<_>>();
+        assert_eq!(keys(def, "f10"), keys(of("overlay_key"), "off"));
+        assert!(def.choices.iter().any(|c| (c.text, c.value) == ("f10", 121.0)) && def.choices.iter().all(|c| c.value != 0.0));
+    }
 
     #[test]
     fn tequilas_rows_come_first_and_are_the_truth() {

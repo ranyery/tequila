@@ -962,6 +962,56 @@ fn f10_style_switches_live_in_native() {
     std::fs::remove_dir_all(folder).ok();
 }
 
+#[test]
+fn the_menu_opens_with_the_key_chosen_and_says_it() {
+    let _one = settings::alone();
+    let folder = folder("menu-key");
+    let file = folder.join("settings.ini");
+    std::fs::write(&file, "[picture]\nmenu_key = home\n").unwrap();
+    settings::load(file.clone());
+    let is = crate::panels::is_menu_key;
+    assert!(is(0x24) && !is(0x79));
+    let mut m = menu::Menu::default();
+    let press = |m: &mut menu::Menu, key| {
+        m.poll(key, &[]);
+        m.poll(0, &[]);
+    };
+    press(&mut m, f1::TOGGLE);
+    let says = |m: &mut menu::Menu, text: &str| m.panel("").rows.iter().flat_map(|r| &r.spans).any(|s| s.text.contains(text));
+    m.page = menu::INTERFACE_PAGE;
+    assert!(says(&mut m, "Home hide") && !says(&mut m, "F10 hide"));
+    let next = |m: &mut menu::Menu, key: &str| {
+        m.cursor[m.page] = m.rows().iter().position(|&k| k == key).unwrap();
+        m.scroll();
+        for what in [menu::CONFIRM, menu::RIGHT, menu::CONFIRM] {
+            press(m, what);
+        }
+    };
+    // F7 has the camera and F9 the overlay; F8 follows F6.
+    settings::choose("menu_key", settings::named("menu_key", "f8").unwrap()).unwrap();
+    next(&mut m, "menu_key");
+    assert!(is(0x79) && std::fs::read_to_string(&file).unwrap().contains("menu_key = f10"));
+    settings::choose("menu_key", settings::named("menu_key", "f6").unwrap()).unwrap();
+    next(&mut m, "menu_key");
+    assert!(is(0x77));
+    // The overlay's row passes over the menu's key in turn: after F6 come F7 (the camera's), F8 and F9.
+    settings::choose("overlay_key", settings::named("overlay_key", "f6").unwrap()).unwrap();
+    next(&mut m, "overlay_key");
+    assert!(crate::panels::is_overlay_key(0x78));
+    // No key at all, or one that is none: F10.
+    for word in ["off", "none", "0", "W"] {
+        std::fs::write(&file, format!("[picture]\nmenu_key = {word}\n")).unwrap();
+        settings::load(file.clone());
+        assert!(is(0x79), "{word}");
+    }
+    std::fs::write(&file, "[picture]\n").unwrap();
+    settings::load(file);
+    assert!(is(0x79) && says(&mut m, "F10 hide"));
+    press(&mut m, f1::TOGGLE);
+    assert!(!m.open);
+    std::fs::remove_dir_all(folder).unwrap();
+}
+
 /// The panels say which Tequila this is.
 #[test]
 fn the_panels_have_the_programs_version() {

@@ -132,6 +132,7 @@ fn file_settings() -> impl Iterator<Item = FileSetting> {
         .chain(native_ray_tracing())
         .chain(native_picture_and_effects())
         .chain(native_display_and_system())
+        .chain([menu_key()])
         .chain(overlay())
         .chain(sound())
         .filter(|def| !SETTINGS.iter().any(|s| s.key == def.key));
@@ -645,6 +646,19 @@ fn overlay() -> [FileSetting; 3] {
         ),
         native("first_person_key", "First-person key", "Choose Off to free F7 for another action.", F7, "f7"),
     ]
+}
+
+/// The key of the native version's menu. There is no "off": nobody would find the way back.
+fn menu_key() -> FileSetting {
+    use title::Choice;
+    const fn c(text: &'static str, value: f64) -> Choice {
+        Choice { text, value }
+    }
+    const KEYS: &[Choice] = &[
+        c("f1", 112.0), c("f2", 113.0), c("f3", 114.0), c("f4", 115.0), c("f5", 116.0), c("f6", 117.0), c("f7", 118.0), c("f8", 119.0), c("f9", 120.0),
+        c("f10", 121.0), c("insert", 45.0), c("home", 36.0), c("end", 35.0), c("pageup", 33.0), c("pagedown", 34.0), c("pause", 19.0), c("scrolllock", 145.0),
+    ];
+    native("menu_key", "Menu key", "Opens and closes Tequila's menu in the game. While something else has the key, it is F10.", KEYS, "f10")
 }
 
 /// The Sound page, which only the native version has. (The rows, their choices and texts are those of its own menu, after COROQ 1.5.1,
@@ -2231,6 +2245,24 @@ mod tests {
         assert!(!valid_choice("audio_device_name", "a # b") && !valid_choice("audio_device_name", "a\nb"));
         assert!(valid_choice("audio_device_name", &output_name(" Desk; #2\n")));
         assert!(!valid_choice("audio_volume", "101%") && !valid_choice("audio_speakers", "9.1"));
+    }
+
+    #[test]
+    fn the_menus_key_is_the_native_versions_and_never_off() {
+        let source = include_str!("../../../native/crates/larp-game/src/settings.rs");
+        let def = menu_key();
+        let row = source.split_once("key: \"menu_key\",").unwrap().1.split_once("env:").unwrap().0;
+        assert!(row.contains(&format!("label: \"{}\",", def.label)) && row.contains("choices: MENU_KEYS,"));
+        assert!(source.contains("Target::MenuKey => Some(\"f10\"),"));
+        let theirs = source.split_once("const MENU_KEYS: &[Choice] = &[").unwrap().1.split_once("];").unwrap().0;
+        let theirs: Vec<_> = theirs.split("c(\"").skip(1).map(|c| c.split_once('"').unwrap().0).collect();
+        assert_eq!(def.choices.iter().map(|c| c.text).collect::<Vec<_>>(), theirs);
+        assert!(valid_choice(def.key, "f1") && !valid_choice(def.key, "off") && !valid_choice(def.key, "f11"));
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path();
+        save(dir, &Values::from([(def.key.into(), "f1".into())])).unwrap();
+        apply_console_preset(dir, "series-x").unwrap();
+        assert_eq!(load(dir).unwrap()[def.key], "f1");
     }
 
     /// The native version's own table, from its source: the same keys with the same values.

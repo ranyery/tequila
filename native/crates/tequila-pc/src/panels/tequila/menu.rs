@@ -187,6 +187,7 @@ pub(super) fn page_of_key(key: &str) -> Option<usize> {
         | "audio_latency" | "audio_cores" | "audio_realtime" | "dsp_gain" => AUDIO_PAGE,
 
         // 9. Interface
+        "menu_key" => INTERFACE_PAGE,
         "f10_style" | "overlay_mode" | "overlay_key" | "panel_scale" | "panel_opacity"
         | "panel_side" | "perf_alerts" | "hud_placement" | "hud_scale" | "screen_overlay" => INTERFACE_PAGE,
 
@@ -243,6 +244,7 @@ const AUDIO_ORDER: &[&str] = &[
     "audio_latency", "audio_cores", "audio_realtime", "dsp_gain",
 ];
 const INTERFACE_ORDER: &[&str] = &[
+    "menu_key",
     "f10_style", "overlay_mode", "overlay_key", "panel_scale", "panel_opacity",
     "panel_side", "perf_alerts", "hud_placement", "hud_scale", "screen_overlay",
 ];
@@ -337,10 +339,23 @@ fn key_name(word: &str) -> String {
     }
 }
 
+/// The key that opens this menu, as the menu says it.
+pub(crate) fn menu_key_name() -> String {
+    let vk = f64::from(crate::panels::menu_key());
+    let choices = larp_game::settings::SETTINGS.iter().find(|s| s.target == Target::MenuKey).map_or(&[][..], |s| s.choices);
+    choices.iter().find(|c| c.value == vk).map_or_else(|| "F10".into(), |c| key_name(c.text))
+}
+
 /// Whether somebody else has the key of this choice, so that the menu passes it over. (After VK v0.9.1's `shortcut_conflict`, GPL-3.0-or-later. The
 /// default is always to be had, so that there is a way back.)
 fn taken(def: &Setting, to: Pick) -> bool {
     let vk = to.map_or(0, |i| def.choices[i].value as u8);
+    if def.target == Target::MenuKey {
+        return vk != 0 && crate::panels::not_for_menu(vk);
+    }
+    if vk != 0 && matches!(def.target, Target::OverlayKey | Target::FirstPersonKey) && crate::panels::is_menu_key(vk.into()) {
+        return true;
+    }
     match def.target {
         _ if vk == 0 => false,
         Target::OverlayKey => crate::screenshot::is_key(vk.into()) || crate::panels::is_first_person_key(vk.into(), 0) || mnk::control_on(vk),
@@ -357,7 +372,7 @@ fn step(def: &Setting, e: usize, by: usize) -> usize {
 
 fn text(o: &Shown, pick: Pick) -> String {
     let target = o.def.target;
-    if matches!(target, Target::OverlayKey | Target::FirstPersonKey) {
+    if o.def.key.ends_with("_key") {
         return pick.map_or_else(|| format!("default ({})", key_name(&o.usual)), |i| key_name(o.def.choices[i].text));
     }
     if target == Target::PathTracing {
@@ -1118,12 +1133,15 @@ impl Menu {
         let status_tone = if self.note.is_none() && selected.is_some_and(|o| o.def.target == Target::BeerRr) { tone } else { Tone::Later };
         rows.push(row(Band::Plain, vec![span(1, self.note.clone().unwrap_or(state), status_tone)]));
         rows.push(rule());
+        let key = menu_key_name();
+        let set_and_hide = format!("Left/Right choose   A/Enter set   {key} set and hide   B/Esc cancel");
+        let browse = format!("Up/Down move   Left/Right page   A/Enter change   B/Esc close   {key} hide");
         let hints = match selected {
             _ if self.exit_pending => "A/Enter choose Exit Game   B/Esc cancel",
             Some(o) if self.edit.is_some() && has_track(o.def) => "Left/Right adjust   Down reset   A/Enter save   B/Esc cancel",
             Some(o) if self.edit.is_some() && previews(o.def) => "Left/Right preview   A/Enter keep   B/Esc cancel",
-            _ if self.edit.is_some() => "Left/Right choose   A/Enter set   F10 set and hide   B/Esc cancel",
-            _ => "Up/Down move   Left/Right page   A/Enter change   B/Esc close   F10 hide",
+            _ if self.edit.is_some() => &*set_and_hide,
+            _ => &*browse,
         };
         rows.push(row(Band::Plain, vec![span(1, hints, Tone::Dim)]));
         Panel { columns: COLUMNS, rows, tabs: panel_tabs(), active_tab: self.page }

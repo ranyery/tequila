@@ -268,7 +268,7 @@ fn meant(of: &Setting, text: &str) -> Option<f64> {
             "small" | "simple" => Some(2.0),
             _ => Some(3.0),
         },
-        Target::OverlayKey | Target::FirstPersonKey => match word.as_str() {
+        _ if of.key.ends_with("_key") => match word.as_str() {
             "0" | "none" => Some(0.0),
             _ => choice(of, text).flatten().map(|i| of.choices[i].value),
         },
@@ -689,6 +689,7 @@ fn tell(o: &Opt) {
         Target::HdrPaperWhite => crate::render::hdr::set_white(value.map(|v| v as f32)),
         Target::RainFix | Target::WeatherLook => tell_rain(o.def.target, value),
         Target::Reflex => crate::render::reflex::set(value),
+        Target::MenuKey => crate::panels::tequila::settings_are(Target::MenuKey, value),
         Target::FrameWarp => crate::render::warp::ask(value == Some(1.0)),
         Target::FrameWarpReach => crate::render::warp::ask_reach(value),
         Target::NvapiCvv => crate::render::cvv::ask(value == Some(1.0)),
@@ -1161,7 +1162,7 @@ impl Hotkey {
 }
 
 /// Looks at the key for neural rendering, once a frame: F3, or what the player made it. The imported menu has F3 for its figures; an open menu, the
-/// overlay, Alt and a control the player put on the key have it first.
+/// overlay, the menu's own key, Alt and a control the player put on the key have it first.
 fn look_at_keys() {
     use tequila_input::mnk::{self, Own};
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_F3, VK_MENU};
@@ -1174,7 +1175,9 @@ fn look_at_keys() {
         let front = unsafe { GetForegroundWindow() } as usize;
         crate::system::window::handle() == Some(front) && !crate::panels::open() && !mnk::capturing_rebind() && !down(VK_MENU)
     };
-    let theirs = |vk: u8| crate::panels::is_overlay_key(vk.into()) || (u16::from(vk) == VK_F3 && crate::panels::f1::has_f3());
+    let theirs = |vk: u8| {
+        crate::panels::is_overlay_key(vk.into()) || crate::panels::is_menu_key(vk.into()) || (u16::from(vk) == VK_F3 && crate::panels::f1::has_f3())
+    };
     if NEURAL.pressed(mnk::own_key(Own::NeuralRendering, |vk| down(vk.into()) && !theirs(vk)), ours) {
         change_neural_rendering();
     }
@@ -2104,6 +2107,10 @@ mod tests {
             ("overlay_key", "none", Some(0.0)),
             ("overlay_key", "off", Some(0.0)),
             ("overlay_key", "F10", None),
+            ("menu_key", "F1", Some(112.0)),
+            ("menu_key", "home", Some(36.0)),
+            ("menu_key", "off", None),
+            ("menu_key", "W", None),
             ("first_person_key", "off", Some(0.0)),
             ("hdr_paper_white", "203", Some(203.0)),
             ("hdr_paper_white", "9000", Some(500.0)),
