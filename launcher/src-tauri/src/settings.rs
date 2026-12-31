@@ -10,7 +10,7 @@ use serde::Serialize;
 #[allow(dead_code)]
 #[path = "../../../crates/larp-game/src/settings.rs"]
 mod title;
-pub use title::{NR_FORCE, Page, RR_FORCE, SETTINGS};
+pub use title::{NR_FORCE, Page, RR_FORCE, SETTINGS, TITLE_SIZES};
 
 // Adapted from larp-more-better v0.9.0, GPL-3.0-or-later
 // Native-only INI choices share the parser, writer, presets and import validation.
@@ -50,6 +50,13 @@ fn is_output_name(name: &str) -> bool {
     !name.is_empty() && output_name(name) == name
 }
 
+/// `depth_of_field` as the native version has it: the classic one takes `cutscenes` for no word of its own and stays on.
+const DEPTH_OF_FIELD: &[title::Choice] = &[
+    title::Choice { text: "off", value: 0.0 },
+    title::Choice { text: "cutscenes", value: 2.0 },
+    title::Choice { text: "on", value: 1.0 },
+];
+
 fn file_settings() -> impl Iterator<Item = FileSetting> {
     use title::{Choice, TitleChoices};
     let core = [
@@ -88,7 +95,7 @@ fn file_settings() -> impl Iterator<Item = FileSetting> {
         // that are active in Native F10 (`rr_mode` is retired and listed in `LEGACY_DEAD`).
         FileSetting {
             key: "rr_preset", page: Page::Picture, label: "Ray Reconstruction preset",
-            about: "The model Ray Reconstruction works with. Auto: E, and F for Performance and Ultra Performance where the driver has it.",
+            about: "The model Ray Reconstruction works with. Auto: D.",
             choices: TitleChoices::Fixed(&[
                 Choice { text: "auto", value: 0.0 },
                 Choice { text: "d", value: 4.0 },
@@ -129,7 +136,8 @@ fn file_settings() -> impl Iterator<Item = FileSetting> {
         .chain(sound())
         .filter(|def| !SETTINGS.iter().any(|s| s.key == def.key));
     SETTINGS.iter().filter(|s| !s.ini_only()).map(|s| FileSetting {
-        key: s.key, page: s.page, label: s.label, about: s.about, choices: s.choices,
+        key: s.key, page: s.page, label: s.label, about: s.about,
+        choices: if s.key == "depth_of_field" { TitleChoices::Fixed(DEPTH_OF_FIELD) } else { s.choices },
         default_detail: s.target.layer_default(), at_launch: s.at_launch(), free: None,
     }).chain(extras)
 }
@@ -421,7 +429,13 @@ fn native_display_and_system() -> [FileSetting; 25] {
         c("auto", 0.0), c("1", 1.0), c("2", 2.0), c("4", 4.0), c("6", 6.0),
         c("8", 8.0), c("12", 12.0), c("16", 16.0), c("24", 24.0), c("32", 32.0),
     ];
-    const PAD_FP: &[Choice] = &[c("off", 0.0), c("square_dpad_down", 1.0), c("stick_clicks", 2.0), c("steam_grip", 3.0)];
+    const PAD_FP: &[Choice] = &[
+        c("off", 0.0),
+        c("square_dpad_down", 1.0),
+        c("stick_clicks", 2.0),
+        c("steam_grip", 3.0),
+        c("triangle_dpad_down", 4.0),
+    ];
     [
         native(
             "aspect_ratio",
@@ -783,12 +797,13 @@ const PS5_PRO_PRESET: &[(&str, &str)] = &[
 
 /// PS5 Pro RT: these in the place of the PS5 Pro preset's. Rays cast the shadows of the sun and
 /// of the local lights, so the shadow maps are only for what the rays leave out, and small ones do.
-/// As on the console, and as Fidelity has it.
+/// As on the console, and as Fidelity has it. The light from walls and floors is kept steady with it.
 const PS5_PRO_RT: &[(&str, &str)] = &[
     ("rt_directional_shadows", "high"),
     ("rt_local_shadows", "high"),
     ("directional_shadow_quality", "low"),
     ("local_shadow_quality", "low"),
+    ("steady_indirect_light", "on"),
 ];
 
 #[derive(Serialize)]
@@ -830,8 +845,15 @@ pub(crate) fn entry(line: &str) -> Option<(&str, &str)> {
 impl FileSetting {
     /// Whether `value` is one of its choices, as they are written.
     fn has(&self, value: &str) -> bool {
-        self.free.is_some_and(|free| free(value)) || self.choices.iter().any(|choice| choice.text == value)
+        self.free.is_some_and(|free| free(value))
+            || self.choices.iter().any(|choice| choice.text == value)
+            || (self.key == "upscaler_mode" && custom_scale(value).is_some())
     }
+}
+
+/// A part of the output's width that `upscaler_mode` takes beside its named steps.
+pub(crate) fn custom_scale(value: &str) -> Option<f64> {
+    value.parse().ok().filter(|scale| (0.33..=1.0).contains(scale))
 }
 
 fn parse_value<'a>(def: &FileSetting, value: &'a str) -> Option<&'a str> {
@@ -852,6 +874,7 @@ fn parse_value<'a>(def: &FileSetting, value: &'a str) -> Option<&'a str> {
                 .find(|choice| (choice.value - number).abs() < 1e-4)
         })
         .map(|choice| choice.text)
+        .or_else(|| Some(value).filter(|value| def.key == "upscaler_mode" && custom_scale(value).is_some()))
 }
 
 fn parse(text: &str) -> Values {
@@ -918,6 +941,15 @@ pub fn steady_light(data_dir: &Path) -> Result<Option<bool>> {
 /// Writes that line; every other line stays.
 pub fn keep_steady_light(data_dir: &Path, on: bool) -> Result<()> {
     keep_lines(data_dir, "[picture]", &[("steady_indirect_light", if on { "on" } else { "off" })])
+}
+
+/// The Resolution chosen in the game's menu or by hand in settings.ini; none on `default` or without a line the game can read.
+/// (The last such line counts, as in the game. Given as `WxH`, however it is written there.)
+pub fn chosen_resolution(data_dir: &Path) -> Result<Option<String>> {
+    let text = read_optional(&path(data_dir))?;
+    let lines = text.trim_start_matches('\u{feff}').lines().filter_map(entry).filter(|(key, _)| *key == "resolution");
+    let last = lines.map(|(_, value)| value).filter(|value| value.eq_ignore_ascii_case(DEFAULT) || title::output_choice(value).is_some()).last();
+    Ok(last.and_then(title::output_choice).map(|(w, h)| format!("{w}x{h}")))
 }
 
 /// The controller combination for the game's menu as settings.ini has it (`pad_menu`, `pad_menu_chord`); none without a `pad_menu` line.
@@ -1158,6 +1190,7 @@ const PICTURE_QUALITY: &[&str] = &[
     "full_reflections",
     "scaling_mode",
     "taa",
+    "steady_indirect_light",
 ];
 
 /// Graphics options of the native version alone: they are in the player's file once chosen in
@@ -1269,6 +1302,8 @@ fn console_values(console: &str) -> Values {
     values.insert("path_tracing".into(), "off".into());
     values.insert("standalone_rtao".into(), "off".into());
     values.insert("sharper_textures".into(), "off".into());
+    // PS5 Pro RT turns it on.
+    values.insert("steady_indirect_light".into(), DEFAULT.into());
     if console == "series-x" {
         values.insert("upscaler_mode".into(), "quality".into());
         values.extend(SERIES_X_TEXTURES.iter().map(|&(key, value)| (key.into(), value.into())));
@@ -1647,6 +1682,10 @@ mod tests {
             let mut applied = apply_ps5_pro_preset_for(temp.path(), gpu).unwrap();
             assert_eq!(applied.remove("hdr").as_deref(), Some("on"));
             assert_eq!(applied, pro);
+            // Nor does a console's keep the steady light.
+            apply_ps5_pro_rt_preset(temp.path()).unwrap();
+            assert_eq!(steady_light(temp.path()).unwrap(), Some(true));
+            assert!(!apply_console_preset(temp.path(), "series-x").unwrap().contains_key("steady_indirect_light"));
         }
         assert_ne!(ps5_pro_rt_preset_values().unwrap(), ps5_pro_preset_values().unwrap());
     }
@@ -2013,6 +2052,30 @@ mod tests {
             atomic_write(&path(temp.path()), text.as_bytes()).unwrap();
             assert_eq!(load(temp.path()).unwrap()["upscaler_mode"], "native", "{line}");
         }
+    }
+
+    #[test]
+    fn depth_of_field_keeps_its_old_words_and_takes_cutscenes() {
+        let temp = tempfile::tempdir().unwrap();
+        for word in ["off", "cutscenes", "on"] {
+            save(temp.path(), &Values::from([("depth_of_field".into(), word.into())])).unwrap();
+            assert_eq!(load(temp.path()).unwrap()["depth_of_field"], word);
+        }
+        let def = definitions().into_iter().find(|def| def.key == "depth_of_field").unwrap();
+        assert_eq!(def.choices, ["off", "cutscenes", "on"]);
+    }
+
+    #[test]
+    fn a_custom_render_scale_is_saved_and_nothing_else_is() {
+        let temp = tempfile::tempdir().unwrap();
+        for scale in ["0.33", "0.75", "0.99"] {
+            save(temp.path(), &Values::from([("upscaler_mode".into(), scale.into())])).unwrap();
+            assert_eq!(load(temp.path()).unwrap()["upscaler_mode"], scale);
+        }
+        for bad in ["0.32", "1.01", "75", "75%", "NaN", "inf"] {
+            assert!(!valid_choice("upscaler_mode", bad), "{bad}");
+        }
+        assert!(!valid_choice("draw_scale", "0.75"));
     }
 
     #[test]

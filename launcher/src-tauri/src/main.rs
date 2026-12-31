@@ -9,6 +9,7 @@ mod cpu_profile;
 mod debug_vars;
 mod devmode;
 mod discord_rpc;
+mod flicker_test;
 mod foreground;
 mod game_state;
 mod hardware;
@@ -69,6 +70,8 @@ struct Launcher {
     discord: discord_rpc::DiscordRpcService,
     playtime: playtime::Tracker,
     auto_play: bool,
+    /// The launcher is shown in Chinese (`marketplace::marketplace_use_language`).
+    market_in_chinese: Arc<std::sync::atomic::AtomicBool>,
 }
 
 type Reply<T> = std::result::Result<T, String>;
@@ -155,7 +158,8 @@ fn hardware_info(state: State<'_, Launcher>) -> hardware::Hardware {
     };
     if let Some(config) = config {
         let values = settings::load(&config.paths.data_dir).unwrap_or_default();
-        hw.estimated_vram_mib = Some(budget::estimate(&hw, &config, &values));
+        let in_file = Some(&config.paths.data_dir).filter(|dir| dir.is_absolute()).and_then(|dir| settings::chosen_resolution(dir).ok()?);
+        hw.estimated_vram_mib = Some(budget::estimate(&hw, &config, &values, in_file.as_deref()));
     }
     hw
 }
@@ -172,16 +176,19 @@ fn read_debug_vars(text: String) -> debug_vars::Read {
 }
 
 #[tauri::command(async)]
-fn save_config(state: State<'_, Launcher>, config: Config) -> Reply<()> {
+fn save_config(state: State<'_, Launcher>, config: Config) -> Reply<Option<String>> {
     let _lock = state.settings_io.lock().unwrap();
     reply(config.save(&state.base))?;
+    // Saved either way. The page is told when OptiScaler is off and its files would not go.
+    let mut left_behind = None;
     if let Ok(root) = process::runtime_dir(&config.paths.larp_exe) {
-        if let Some(warning) = process::sync_optiscaler_xefg(&root, &config) {
+        if let Some(warning) = process::sync_optiscaler_xefg(&root, &config, hardware::detect().vendor_id) {
             eprintln!("OptiScaler XeFG: {warning}");
+            left_behind = (!config.launch.optiscaler_xefg).then_some(warning);
         }
     }
     state.discord.update_config(config.discord);
-    Ok(())
+    Ok(left_behind)
 }
 
 /// The controller combination as it is now, after the game's menu may have changed it: `(on, combination)`, or nothing new.
@@ -256,6 +263,13 @@ fn import_settings(
 fn load_settings(state: State<'_, Launcher>, data_dir: PathBuf) -> Reply<Values> {
     let _lock = state.settings_io.lock().unwrap();
     reply(config::data_dir(&data_dir).and_then(|dir| settings::load(&dir)))
+}
+
+/// The Resolution chosen in the game's menu, which counts while the launcher's is on Auto.
+#[tauri::command(async)]
+fn chosen_resolution(state: State<'_, Launcher>, data_dir: PathBuf) -> Reply<Option<String>> {
+    let _lock = state.settings_io.lock().unwrap();
+    reply(config::data_dir(&data_dir).and_then(|dir| settings::chosen_resolution(&dir)))
 }
 
 #[tauri::command(async)]
@@ -348,7 +362,31 @@ fn start_process(
         .try_lock()
         .map_err(|_| "Another launcher operation is in progress".to_owned())?;
     let _settings = state.settings_io.lock().unwrap();
-    reply(state.runner.start(app, &state.base, config, kind, changes, benchmark.unwrap_or(false)))
+    reply(state.runner.start(app, &state.base, config, kind, changes, benchmark.unwrap_or(false), None))
+}
+
+/// Off the main thread: the player's data is copied first.
+#[tauri::command]
+async fn start_flicker_test(
+    app: AppHandle,
+    state: State<'_, Launcher>,
+    config: Config,
+    scene_path: Option<PathBuf>,
+    scene_ids: Option<Vec<String>>,
+    length_scale: Option<f32>,
+) -> Reply<()> {
+    let state = state.inner().clone();
+    async_runtime::spawn_blocking(move || {
+        let _operation = state
+            .operations
+            .try_lock()
+            .map_err(|_| "Another launcher operation is in progress".to_owned())?;
+        let _settings = state.settings_io.lock().unwrap();
+        let request = flicker_test::Request { scene: scene_path, scene_ids, length_scale };
+        reply(state.runner.start(app, &state.base, config, process::Kind::Play, Values::default(), false, Some(&request)))
+    })
+    .await
+    .map_err(|error| error.to_string())?
 }
 
 #[tauri::command]
@@ -570,7 +608,7 @@ fn runtime_operation(
     action(&root)?;
     if let Ok(config) = Config::load(&state.base) {
         if config.launch.optiscaler_xefg {
-            if let Some(warning) = process::sync_optiscaler_xefg(&root, &config) {
+            if let Some(warning) = process::sync_optiscaler_xefg(&root, &config, hardware::detect().vendor_id) {
                 eprintln!("OptiScaler XeFG: {warning}");
             }
         } else {
@@ -623,10 +661,13 @@ fn allow_dev_updates(state: &Launcher) -> bool {
     saved_allow_dev_updates(&state.base)
 }
 
-/// Nothing saved yet: the default. A file that does not read allows nothing, as it may say off.
+/// Nothing saved yet: the default. A file that does not read allows nothing, and neither does the old default
+/// (on) in a file that is not reviewed yet.
 fn saved_allow_dev_updates(base: &Path) -> bool {
     match fs::read(base.join("launcher-config.json")) {
-        Ok(bytes) => Config::parse_saved(&bytes).is_ok_and(|config| config.launch.allow_dev_updates),
+        Ok(bytes) => Config::parse_saved(&bytes).is_ok_and(|config| {
+            config.launch.allow_dev_updates && config.launch.dev_updates_reviewed
+        }),
         Err(error) => {
             error.kind() == std::io::ErrorKind::NotFound && LaunchOptions::default().allow_dev_updates
         }
@@ -634,13 +675,14 @@ fn saved_allow_dev_updates(base: &Path) -> bool {
 }
 
 #[test]
-fn dev_updates_are_allowed_unless_switched_off_or_unreadable() {
+fn dev_updates_are_allowed_only_where_the_player_turned_them_on() {
     let tmp = tempfile::tempdir().unwrap();
-    assert!(saved_allow_dev_updates(tmp.path()));
+    assert!(!saved_allow_dev_updates(tmp.path()));
     for (saved, allowed) in [
-        (r#"{}"#, true),
-        (r#"{"launch":{"vsync":true}}"#, true),
-        (r#"{"launch":{"allowDevUpdates":true}}"#, true),
+        (r#"{}"#, false),
+        (r#"{"launch":{"vsync":true}}"#, false),
+        (r#"{"launch":{"allowDevUpdates":true}}"#, false),
+        (r#"{"launch":{"allowDevUpdates":true,"devUpdatesReviewed":true}}"#, true),
         (r#"{"launch":{"allowDevUpdates":false}}"#, false),
         (r#"{"launch":{"allowDevUpdates":fal"#, false),
     ] {
@@ -686,9 +728,10 @@ async fn install_update(
 }
 
 #[tauri::command]
-async fn list_releases(state: State<'_, Launcher>) -> Reply<Vec<updater::ReleaseEntry>> {
+async fn list_releases(state: State<'_, Launcher>, for_menu: Option<bool>) -> Reply<Vec<updater::ReleaseEntry>> {
     let state = state.inner().clone();
-    async_runtime::spawn_blocking(move || reply(updater::list_releases(allow_dev_updates(&state))))
+    let for_menu = for_menu.unwrap_or(false);
+    async_runtime::spawn_blocking(move || reply(updater::list_releases(allow_dev_updates(&state), for_menu)))
         .await
         .map_err(|error| error.to_string())?
 }
@@ -701,6 +744,7 @@ async fn install_release(
     tag: String,
     asset_url: String,
     checksums_url: String,
+    from_menu: Option<bool>,
 ) -> Reply<updater::UpdateInfo> {
     let state = state.inner().clone();
     async_runtime::spawn_blocking(move || {
@@ -725,6 +769,7 @@ async fn install_release(
                 asset_url,
                 checksums_url,
                 allow_dev_updates(&state),
+                from_menu.unwrap_or(false),
             )
         })())
     })
@@ -740,6 +785,8 @@ const COMMUNITY_LINKS: &[(&str, &str)] = &[
     ("larpcity-releases", "https://github.com/larpcity/larp/releases"),
     ("nvidia-driver", "https://www.nvidia.com/en-us/geforce/drivers/"),
     ("discord-dev", "https://discord.com/developers/applications"),
+    // Shown on the Mods page in Chinese only (src/mods/community.js).
+    ("vre-zh", "https://vreone.cn/"),
 ];
 
 /// The folder `tequila.exe` runs from (its runtimes, the MFG ini), or the
@@ -884,6 +931,7 @@ fn save_replacement_excludes_launch_and_scan_until_rollback_finishes() {
         discord: discord_rpc::DiscordRpcService::inert(),
         playtime: playtime::Tracker::load(PathBuf::new()),
         auto_play: false,
+        market_in_chinese: Arc::default(),
     };
     let result: Result<()> = with_saves(&state, SaveAccess::Replace, || {
         assert!(state.operations.try_lock().is_err());
@@ -1241,7 +1289,7 @@ fn play_saved(app: &AppHandle, config: Result<Config>) -> Result<()> {
         }
     });
     config
-        .and_then(|config| state.runner.start(app.clone(), &state.base, config, process::Kind::Play, Values::new(), false))
+        .and_then(|config| state.runner.start(app.clone(), &state.base, config, process::Kind::Play, Values::new(), false, None))
         .inspect_err(|error| log_play_error(&state.base, error))
         .context("The game could not be started. Open the launcher without --play to check its settings")?;
     // (What fails from here on is in the log already.)
@@ -1316,6 +1364,7 @@ fn main() {
                 discord,
                 playtime,
                 auto_play: play,
+                market_in_chinese: Arc::default(),
             });
             if play {
                 let app = app.handle().clone();
@@ -1363,6 +1412,7 @@ fn main() {
             sync_pad_menu,
             sync_steady_light,
             load_settings,
+            chosen_resolution,
             save_settings,
             export_settings,
             ps5_pro_preset_values,
@@ -1429,6 +1479,7 @@ fn main() {
             mods::move_mod,
             mods::set_mods_off,
             mods::open_mods_folder,
+            marketplace::marketplace_use_language,
             marketplace::marketplace_browse,
             marketplace::marketplace_mod_detail,
             marketplace::marketplace_install,
@@ -1451,6 +1502,10 @@ fn main() {
             benchmark::benchmark_available,
             benchmark::open_benchmark_results,
             benchmark::latest_benchmark_result,
+            start_flicker_test,
+            flicker_test::flicker_test_history,
+            flicker_test::flicker_test_scenes,
+            flicker_test::open_flicker_test_folder,
         ])
         .run(tauri::generate_context!())
         .expect("LARP Launcher failed to start");

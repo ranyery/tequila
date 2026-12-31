@@ -30,6 +30,12 @@ pub const FG_CAMERA_PROJECTION: &str = "projection";
 /// screen's refresh, or so many a second.
 pub const FRAME_CAP_OFF: &str = "off";
 pub const FRAME_CAPS: [&str; 10] = [FRAME_CAP_OFF, "auto", "30", "60", "90", "120", "144", "165", "180", "240"];
+
+/// One of [`FRAME_CAPS`], or a whole number of the player's own: both engines take any rate from 10 to 1000.
+fn frame_cap_supported(value: &str) -> bool {
+    let own = value.parse::<u32>().is_ok_and(|rate| (10..=1000).contains(&rate) && rate.to_string() == value);
+    own || FRAME_CAPS.contains(&value)
+}
 /// The engines of the DLSS INT8 package's frame generation, in the words `LARP_DLSS_INT8_FG_ENGINE` takes.
 pub const FG_ENGINE_DLSS: &str = "dlss";
 pub const FG_ENGINE_XESS: &str = "xess";
@@ -87,9 +93,14 @@ pub struct LaunchOptions {
     /// Classic AMD RX 6000 (RDNA 2) foliage outline fix (`LARP_KILLS_GO_ON=all`, adapted from zadyma / mati Classic).
     /// Off by default leaves `LARP_KILLS_GO_ON` unset so non-RX-6000 AMD cards keep 0.8's built-in default.
     pub amd_foliage_fix: bool,
+    /// Native's finer hair with DLSS and DLAA (`LARP_PC_RENDER_HAIR`). On by default; off passes `0` to Prepare Shaders and Play alike.
+    pub fine_hair: bool,
     /// Native AMD RX 6000, 7000 and selected 9000 ray-tracing shadow fixes (`LARP_RDNA2_BENT_CONES`, `LARP_RDNA2_NIGHT_SHADOWS`).
     /// On by default; when off, passes `=0` for both variables so Native runs the unpatched pack shaders.
     pub rdna2_shadow_fix: bool,
+    /// Native's early trimming of textures when the card runs short (`LARP_MEMORY_GOVERNOR`). Off by default on every card; off passes `watch`,
+    /// which still finds memory that Windows keeps off the card.
+    pub memory_governor: bool,
     /// Experimental Native features, validated only on a Radeon RX 6800.
     pub fsr_fg_motion: bool,
     /// Off by default: it turns off async compute, which can cost frames.
@@ -99,6 +110,8 @@ pub struct LaunchOptions {
     pub dlss_preset: String,
     pub rr_preset: String,
     pub dlss_int8: String,
+    /// Water of its own in Ray Reconstruction's inputs (`LARP_RR_WATER=1`), both engines. Off by default.
+    pub rr_water: bool,
     /// What the DLSS INT8 package makes the pictures between two with (`LARP_DLSS_INT8_FG_ENGINE`):
     /// [`FG_ENGINE_DLSS`], as it always did, or [`FG_ENGINE_XESS`]. Missing in older files: DLSS.
     pub dlss_int8_fg_engine: String,
@@ -110,6 +123,10 @@ pub struct LaunchOptions {
     /// Native's Fog and smoke filter (`LARP_FOG_FILTER`), off by itself. `default`: never switched here, so
     /// the game's F1 menu decides; `on` and `off` go before what that menu keeps.
     pub fog_filter: String,
+    /// Stricter pacing of streamed textures in Native (`LARP_PC_TURN_SMOOTH=1`). Off leaves the variable unset, never `0`: that has no end to waiting.
+    pub smooth_turns: bool,
+    /// Native's filling of gaps at camera cuts with DLSS frame generation (`LARP_PC_FG_FILL_GAPS=1`), unset when off.
+    pub fg_fill_gaps: bool,
     // The profile importer constructs and reads this numeric override directly.
     // Both forms share one JSON key and only one value reaches the engine.
     #[serde(skip)]
@@ -154,6 +171,9 @@ pub struct LaunchOptions {
     /// Cars and pedestrians enter ray-traced reflections from farther away (`LARP_RT_FAR_OBJECTS`). Opt-in, native only.
     #[serde(default)]
     pub rt_far_objects: bool,
+    /// The native version draws and loads as far and as fine as the game itself does, not more (`CONSOLE_DETAIL` in process.rs). Off by default, native only.
+    #[serde(default)]
+    pub console_detail: bool,
     /// The dynamic weather fix (`LARP_WEATHER_FIX`), on by default from 0.4.4.
     pub weather_fix: bool,
     /// Opt-in sharp sun (CSM) and nighttime local shadows (`LARP_SHADOW_FIX=1`, Peacerabbit).
@@ -185,6 +205,9 @@ pub struct LaunchOptions {
     /// opt-in default. Missing in 0.6.0 files: checked once by [`review_ds_speaker`].
     #[serde(default)]
     pub ds_speaker_reviewed: bool,
+    /// Voices of phone calls on the DualSense's speaker too, with `ds_speaker` "all" (`LARP_DS_PHONE_CALLS=1`, native). Opt-in.
+    #[serde(default)]
+    pub ds_phone_calls: bool,
     pub ds_ps5_feel: String,
     pub ds_haptics_gain_db: Option<i32>,
     pub ds_speaker_gain_db: Option<i32>,
@@ -194,6 +217,8 @@ pub struct LaunchOptions {
     pub mfg_unlocker: PathBuf,
     /// The MFG Unlocker makes its pictures with Intel's XeSS ("XeMFG standalone", `xemfg.rs`). Off by default.
     pub xemfg_standalone: bool,
+    /// The `3x` or `4x` of Frame Generation that the launcher holds at 2x while XeMFG is on, for the time after it.
+    pub fg_before_xemfg: String,
     /// OptiScaler v10 + `dlssg-to-xefg` + Intel XeSS Multi-Frame Generation (2x–6x) for RTX 20/30 (`optiscaler_xefg.rs`).
     /// Mutually exclusive with MFG-Unlocker and XeMFG standalone. Off by default.
     pub optiscaler_xefg: bool,
@@ -201,13 +226,16 @@ pub struct LaunchOptions {
     pub optiscaler_xefg_multiplier: u32,
     /// [`FG_CAMERA_REAL`] or [`FG_CAMERA_PROJECTION`]. Missing in files from before 0.7.0: real.
     pub fg_camera: String,
-    /// One of [`FRAME_CAPS`]. Missing in files from before 0.8.2-rc5: off.
+    /// One of [`FRAME_CAPS`], or a whole number from 10 to 1000. Missing in files from before 0.8.2-rc5: off.
     pub frame_cap: String,
     /// The Debug tab's text ([`crate::debug_vars`]), one variable to a line.
     pub debug_vars: String,
-    /// Updates may also be the dev and release-candidate builds of [`crate::updater::DEV_REPO`]. On by default,
-    /// also for files from before the option. Off: that repository is not asked at all.
+    /// Updates may also be the dev and release-candidate builds of [`crate::updater::DEV_REPO`]. Opt-in. Off: no
+    /// update is offered from that repository, and only the version menu lists its builds.
     pub allow_dev_updates: bool,
+    /// Missing in older files, which had it on by default: those are switched off once by [`review_dev_updates`].
+    #[serde(default)]
+    pub dev_updates_reviewed: bool,
 }
 
 fn deserialize_mip_bias<'de, D: serde::Deserializer<'de>>(input: D) -> Result<String, D::Error> {
@@ -306,7 +334,9 @@ impl Default for LaunchOptions {
             prewarm_reviewed: true,
             rain_barriers: None,
             amd_foliage_fix: false,
+            fine_hair: true,
             rdna2_shadow_fix: true,
+            memory_governor: false,
             fsr_fg_motion: amd,
             water_sparkles: false,
             ultimate_edition: false,
@@ -314,10 +344,13 @@ impl Default for LaunchOptions {
             dlss_preset: DEFAULT.into(),
             rr_preset: DEFAULT.into(),
             dlss_int8: "off".into(),
+            rr_water: false,
             dlss_int8_fg_engine: FG_ENGINE_DLSS.into(),
             rt: "hardware".into(),
             rr_force: false,
             fog_filter: DEFAULT.into(),
+            smooth_turns: false,
+            fg_fill_gaps: false,
             mip_bias: None,
             mip_bias_mode: "stable".into(),
             prepare_mode: "fast".into(),
@@ -339,6 +372,7 @@ impl Default for LaunchOptions {
             steady_light: false,
             steady_light_reviewed: true,
             rt_far_objects: false,
+            console_detail: false,
             weather_fix: true,
             sharp_shadows: false,
             weather_fix_reviewed: true,
@@ -353,6 +387,7 @@ impl Default for LaunchOptions {
             ds_haptics: true,
             ds_speaker: "off".into(),
             ds_speaker_reviewed: true,
+            ds_phone_calls: false,
             ds_ps5_feel: "auto".into(),
             ds_haptics_gain_db: None,
             ds_speaker_gain_db: None,
@@ -361,12 +396,14 @@ impl Default for LaunchOptions {
             use_mfg_unlocker: true,
             mfg_unlocker: PathBuf::new(),
             xemfg_standalone: false,
+            fg_before_xemfg: String::new(),
             optiscaler_xefg: false,
             optiscaler_xefg_multiplier: crate::optiscaler_xefg::DEFAULT_MULTIPLIER,
             fg_camera: FG_CAMERA_REAL.into(),
             frame_cap: FRAME_CAP_OFF.into(),
             debug_vars: String::new(),
-            allow_dev_updates: true,
+            allow_dev_updates: false,
+            dev_updates_reviewed: true,
         }
     }
 }
@@ -579,6 +616,15 @@ impl Config {
                     }
                     dirty = true;
                 }
+                if !config.launch.dev_updates_reviewed {
+                    if review_dev_updates(&mut config.launch) {
+                        eprintln!(
+                            "launcher: dev updates turned off: older profiles saved them on by default; they are \
+                             now opt-in and can be turned back on in Settings"
+                        );
+                    }
+                    dirty = true;
+                }
                 if !config.launch.console_reviewed {
                     if review_console(&mut config.launch, crate::settings::detected_vram()) {
                         eprintln!(
@@ -726,13 +772,16 @@ impl Config {
             launch.fog_filter = defaults.fog_filter;
         }
         if !dlss_int8_supported(&launch.dlss_int8) {
-            launch.dlss_int8 = defaults.dlss_int8;
+            launch.dlss_int8 = defaults.dlss_int8.clone();
         }
         if !fg_engine_supported(&launch.dlss_int8_fg_engine) {
             launch.dlss_int8_fg_engine = defaults.dlss_int8_fg_engine;
         }
         if !crate::optiscaler_xefg::valid_multiplier(launch.optiscaler_xefg_multiplier) {
             launch.optiscaler_xefg_multiplier = defaults.optiscaler_xefg_multiplier;
+        }
+        if launch.optiscaler_xefg && launch.dlss_int8 != "off" {
+            launch.dlss_int8 = defaults.dlss_int8;
         }
         if !prepare_mode_supported(&launch.prepare_mode) {
             launch.prepare_mode = defaults.prepare_mode;
@@ -746,7 +795,7 @@ impl Config {
         if !fg_camera_supported(&launch.fg_camera) {
             launch.fg_camera = defaults.fg_camera;
         }
-        if !FRAME_CAPS.contains(&launch.frame_cap.as_str()) {
+        if !frame_cap_supported(&launch.frame_cap) {
             launch.frame_cap = defaults.frame_cap;
         }
         if !TROPHY_SIZES.contains(&launch.trophy_size.as_str()) {
@@ -792,6 +841,10 @@ impl Config {
             "Choose an OptiScaler XeFG multiplier between 2x and 6x"
         );
         ensure!(
+            !(options.optiscaler_xefg && options.dlss_int8 != "off"),
+            "OptiScaler + dlssg-to-xefg MFG cannot be used together with DLSS INT8 Acceleration"
+        );
+        ensure!(
             matches!(options.rt.as_str(), "hardware" | "off"),
             "Choose a ray tracing mode"
         );
@@ -811,7 +864,7 @@ impl Config {
             "Choose a supported CPU profile"
         );
         ensure!(fg_camera_supported(&options.fg_camera), "Choose a supported Frame Generation camera");
-        ensure!(FRAME_CAPS.contains(&options.frame_cap.as_str()), "Choose a supported total FPS cap");
+        ensure!(frame_cap_supported(&options.frame_cap), "Choose a supported total FPS cap");
         ensure!(pad_chord(&options.pad_menu_chord).is_some(), "Choose controller buttons for the menu combination");
         ensure!(
             TROPHY_SIZES.contains(&options.trophy_size.as_str())
@@ -878,7 +931,7 @@ fn console_supported(value: &str) -> bool {
     matches!(value, "series-x" | "series-s")
 }
 
-pub(crate) fn resolution_supported(value: &str) -> bool {
+fn resolution_supported(value: &str) -> bool {
     value == DEFAULT
         || SETTINGS
             .iter()
@@ -1237,6 +1290,15 @@ fn review_steady_light(launch: &mut LaunchOptions) -> bool {
     changed
 }
 
+/// Dev updates were on by default up to 1.0.1-rc2, and saved so for everybody. Switch them off once on upgrade;
+/// a later choice to turn them back on is kept.
+fn review_dev_updates(launch: &mut LaunchOptions) -> bool {
+    launch.dev_updates_reviewed = true;
+    let changed = launch.allow_dev_updates;
+    launch.allow_dev_updates = false;
+    changed
+}
+
 /// The console a new profile starts on: Series X from 12 GB cards, as larp-more-better does
 /// (it starts there on every card), Series S below, where its smaller texture pool fits.
 fn default_console() -> &'static str {
@@ -1471,6 +1533,16 @@ mod tests {
     }
 
     #[test]
+    fn console_detail_is_off_in_older_files_and_kept_once_chosen() {
+        let mut old: Config = serde_json::from_str(r#"{"launch":{"rtFarObjects":true}}"#).unwrap();
+        assert!(!old.launch.console_detail && !Config::default().launch.console_detail);
+        old.launch.console_detail = true;
+        let saved = serde_json::to_string(&old).unwrap();
+        assert!(saved.contains(r#""consoleDetail":true"#));
+        assert!(serde_json::from_str::<Config>(&saved).unwrap().launch.console_detail);
+    }
+
+    #[test]
     fn cpu_profile_defaults_to_custom_and_rejects_unknown_ids() {
         // A 0.4.0 file has no cpuProfile: it stays on the manual settings.
         let mut cfg: Config =
@@ -1531,14 +1603,16 @@ mod tests {
         // An older file has no frameCap.
         let mut config: Config = serde_json::from_str(r#"{"launch":{"useMfgUnlocker":true}}"#).unwrap();
         assert_eq!(config.launch.frame_cap, FRAME_CAP_OFF);
-        for cap in FRAME_CAPS {
+        for cap in FRAME_CAPS.into_iter().chain(["10", "33", "35", "50", "115", "1000"]) {
             config.launch.frame_cap = cap.into();
             config.validate().unwrap();
             let saved = serde_json::to_string(&config).unwrap();
             assert_eq!(serde_json::from_str::<Config>(&saved).unwrap().launch.frame_cap, cap, "{saved}");
         }
-        config.launch.frame_cap = "5".into();
-        assert_eq!(config.validate().unwrap_err().to_string(), "Choose a supported total FPS cap");
+        for no in ["5", "9", "1001", "33.5", "033", "+33", " 33", "-35", "fast", ""] {
+            config.launch.frame_cap = no.into();
+            assert_eq!(config.validate().unwrap_err().to_string(), "Choose a supported total FPS cap", "{no:?}");
+        }
     }
 
     #[test]
@@ -1600,17 +1674,35 @@ mod tests {
     }
 
     #[test]
+    fn optiscaler_xefg_and_dlss_int8_are_mutually_exclusive() {
+        let mut config = Config::default();
+        config.launch.optiscaler_xefg = true;
+        config.launch.dlss_int8 = "auto-precision".into();
+        assert_eq!(
+            config.validate().unwrap_err().to_string(),
+            "OptiScaler + dlssg-to-xefg MFG cannot be used together with DLSS INT8 Acceleration"
+        );
+        assert!(config.repair_values());
+        assert!(config.launch.optiscaler_xefg);
+        assert_eq!(config.launch.dlss_int8, "off");
+        config.validate().unwrap();
+    }
+
+    #[test]
     fn frame_generation_stays_as_it_was_until_xess_is_chosen() {
         let old: Config = serde_json::from_str(r#"{"launch":{"dlssInt8":"m-int8","useMfgUnlocker":true}}"#).unwrap();
         assert_eq!((old.launch.dlss_int8_fg_engine.as_str(), old.launch.xemfg_standalone), (FG_ENGINE_DLSS, false));
+        assert_eq!(old.launch.fg_before_xemfg, "");
         let mut config = Config::default();
         assert_eq!((config.launch.dlss_int8_fg_engine.as_str(), config.launch.xemfg_standalone), (FG_ENGINE_DLSS, false));
 
         config.launch.dlss_int8_fg_engine = FG_ENGINE_XESS.into();
         config.launch.xemfg_standalone = true;
+        config.launch.fg_before_xemfg = "4x".into();
         config.validate().unwrap();
         let json = serde_json::to_string(&config).unwrap();
         assert!(json.contains(r#""dlssInt8FgEngine":"xess""#) && json.contains(r#""xemfgStandalone":true"#), "{json}");
+        assert_eq!(serde_json::from_str::<Config>(&json).unwrap().launch.fg_before_xemfg, "4x");
         assert_eq!(serde_json::from_str::<Config>(&json).unwrap(), config);
 
         config.launch.dlss_int8_fg_engine = "fsr".into();
@@ -1655,6 +1747,18 @@ mod tests {
             serde_json::from_str(&serde_json::to_string(&old).unwrap()).unwrap();
         assert!(reloaded.launch.ds_speaker_reviewed);
         assert_eq!(reloaded.launch.ds_speaker, "police");
+    }
+
+    #[test]
+    fn phone_calls_on_the_controller_are_opt_in_for_saved_profiles_too() {
+        assert!(!LaunchOptions::default().ds_phone_calls);
+        // Everything on the speaker, saved before there was a switch for the calls.
+        let mut config: Config =
+            serde_json::from_str(r#"{"launch":{"dsSpeaker":"all","dsSpeakerReviewed":true}}"#).unwrap();
+        assert_eq!((config.launch.ds_speaker.as_str(), config.launch.ds_phone_calls), ("all", false));
+        config.launch.ds_phone_calls = true;
+        let reloaded: Config = serde_json::from_str(&serde_json::to_string(&config).unwrap()).unwrap();
+        assert!(reloaded.launch.ds_phone_calls);
     }
 
     #[test]
@@ -1936,8 +2040,8 @@ mod tests {
     }
 
     #[test]
-    fn dev_updates_default_on_and_round_trip() {
-        assert!(Config::default().launch.allow_dev_updates);
+    fn dev_updates_default_off_and_round_trip() {
+        assert!(!Config::default().launch.allow_dev_updates);
         // Files from before the option, and from the old fork, whose switch does not carry over.
         for old in [
             r#"{}"#,
@@ -1945,7 +2049,7 @@ mod tests {
             r#"{"launch":{"includeMarcUpdates":false}}"#,
             r#"{"includeMarcUpdates":false,"launch":{"vsync":true}}"#,
         ] {
-            assert!(Config::parse_saved(old.as_bytes()).unwrap().launch.allow_dev_updates, "{old}");
+            assert!(!Config::parse_saved(old.as_bytes()).unwrap().launch.allow_dev_updates, "{old}");
         }
         // Switched off stays off.
         let off = br#"{"launch":{"allowDevUpdates":false}}"#;
@@ -1957,6 +2061,28 @@ mod tests {
             assert!(json.contains(&format!(r#""allowDevUpdates":{allow}"#)), "{json}");
             assert_eq!(Config::parse_saved(json.as_bytes()).unwrap(), config);
         }
+    }
+
+    #[test]
+    fn dev_updates_reset_to_opt_in_once_and_keep_a_later_opt_in() {
+        let dir = tempfile::tempdir().unwrap();
+        // The old default, as every launcher saved it.
+        std::fs::write(dir.path().join("launcher-config.json"), r#"{"launch":{"allowDevUpdates":true}}"#).unwrap();
+        let mut config = Config::load(dir.path()).unwrap();
+        assert!(!config.launch.allow_dev_updates && config.launch.dev_updates_reviewed);
+        // Saved at once, for the updater reads the file.
+        let saved = Config::parse_saved(&std::fs::read(dir.path().join("launcher-config.json")).unwrap()).unwrap();
+        assert!(!saved.launch.allow_dev_updates && saved.launch.dev_updates_reviewed);
+        // Turned on by the player: it stays, start after start.
+        config.launch.allow_dev_updates = true;
+        config.save(dir.path()).unwrap();
+        for _ in 0..2 {
+            assert!(Config::load(dir.path()).unwrap().launch.allow_dev_updates);
+        }
+        // A file that had it off is only marked.
+        let mut off = Config::parse_saved(br#"{"launch":{"allowDevUpdates":false}}"#).unwrap();
+        assert!(!review_dev_updates(&mut off.launch));
+        assert!(!off.launch.allow_dev_updates && off.launch.dev_updates_reviewed);
     }
 
     #[test]

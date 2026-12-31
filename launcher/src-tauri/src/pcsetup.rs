@@ -809,8 +809,8 @@ pub(crate) const SHADER_SUBDIRS: &[&str] = &["nvidia-od", "raw"];
 /// Opt-in variant builds of release shaders: none in this release (PR245 and
 /// the facing walk ship in the plain builds).
 const VARIANT_DIRS: &[&str] = &[];
-const PACK_SHA256: &str = "b8f61902d12ecd883aa76fa84ad8c21fb5d5599759f34d78be88a383fba29344";
-const PACK_OD_SHA256: &str = "cfa0b3351dba6325efcdd8b1a2849aad69129d3b94422b720681b8cb2279c294";
+const PACK_SHA256: &str = "db6b3db20bbcb950305f95789307a71dc15f870e0e27614e25ccb0222c6a9850";
+const PACK_OD_SHA256: &str = "5ff8d98f49429632816860e8c7695d1ba640d8b1e6cfbf5a43508e28d8071e46";
 
 macro_rules! bundled_sidecars {
     ($($name:literal),+ $(,)?) => {
@@ -1505,7 +1505,8 @@ const REMAPPERS: &[(&str, &str)] = &[
     ("joytokey.exe", "JoyToKey"),
     ("antimicrox.exe", "AntiMicroX"),
 ];
-const OVERLAYS: &[(&str, &str)] = &[("rtss.exe", "RivaTuner Statistics Server"), ("msiafterburner.exe", "MSI Afterburner")];
+// (Not MSI Afterburner itself: what it draws in a game is drawn by RivaTuner Statistics Server.)
+const OVERLAYS: &[(&str, &str)] = &[("rtss.exe", "RivaTuner Statistics Server")];
 
 fn running(list: &[(&str, &'static str)], procs: &[String]) -> Vec<&'static str> {
     let mut found: Vec<&'static str> = list.iter().filter(|(exe, _)| procs.iter().any(|p| p == exe)).map(|(_, n)| *n).collect();
@@ -2566,6 +2567,17 @@ mod tests {
         let amd_res = check_d3ds_cache(&amd, &cache_dir, Some(&local)).unwrap();
         assert_eq!(amd_res.status, Status::Warn);
         assert!(amd_res.detail.contains("64 MiB"), "{}", amd_res.detail);
+    }
+
+    #[test]
+    fn afterburner_without_rivatuner_is_no_overlay() {
+        let running = |names: &[&str]| check_overlays(&names.iter().map(|name| name.to_string()).collect::<Vec<_>>());
+        assert!(running(&["explorer.exe", "msiafterburner.exe"]).is_none());
+        for procs in [&["rtss.exe"][..], &["msiafterburner.exe", "rtss.exe"]] {
+            let check = running(procs).unwrap();
+            assert_eq!(check.status, Status::Warn);
+            assert!(check.detail.starts_with("RivaTuner Statistics Server running"), "{}", check.detail);
+        }
     }
 
     #[test]

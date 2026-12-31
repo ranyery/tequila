@@ -2,7 +2,7 @@
 
 **[💬 Join Tequila on Fluxer](https://fluxer.gg/bRXXJq3X)** · **[☕ Support on Buy Me a Coffee](https://buymeacoffee.com/recompdev)**
 
-**Tequila v1.0.0** is a Windows D3D12 compatibility runtime with its own desktop launcher, focused on clean visuals, smooth frame pacing, and stability on NVIDIA RTX GPUs (8 GB to 16 GB+) and modern multi-core CPUs.
+**Tequila v1.1.0** is a Windows D3D12 compatibility runtime with its own desktop launcher, focused on clean visuals, smooth frame pacing, and stability on NVIDIA RTX GPUs (8 GB to 16 GB+) and modern multi-core CPUs.
 
 > **GPU support: NVIDIA RTX recommended.** AMD Radeon and Intel Arc are supported since v0.8 as **early support** (with major AMD RDNA layout, probe, and water-sparkle UX improvements in v1.0.0): it does not work on every card yet.
 
@@ -15,6 +15,27 @@
 - **Support development:** [Buy Me a Coffee](https://buymeacoffee.com/recompdev)
 
 ---
+
+## What's New in v1.1.0
+
+The full list is in [CHANGELOG.md](CHANGELOG.md).
+
+- **v1.0.0 & RC1 regressions fixed:** `LARP_MESH_PACK` defaults off while finer hair (Darner) is **on** by default with DLSS and DLAA (opt-out in Upscaling or `LARP_PC_RENDER_HAIR=0`), Sharper Textures defaults off with VRAM-headroom backoff and steadier held allowance (`Ememas07#116`, never latching a cap while off), adaptive texture creation pacing with full relief on slow frames, overflow distance clamping without dropping queued promotions, `fetch_back` governor guard (`Ememas07#118`), dynamic unused-texture cache cap (`#513`), and `model_detail`/`textures_at_speed` reset to game defaults.
+- **VRAM, stability & DLSS hardening:** 4 GiB card tier, WDDM demotion tracking that cleanly recovers after alt-tab and ignores noise on roomy 10+ GiB cards, quantized `ResourceMinLODClamp` steps (#506), Ray Reconstruction `Auto` defaulting to Preset **D** (`Ememas07#113`/`#122`) with history-filled water preservation & `LARP_RR_RAW_GLASS`/`LARP_RR_RAW_SPECMV` switches (`#114`), off-list DLSS SR recreation with retry (#491), per-frame glass-ray sync across all upscalers, RTGI Ultra mirror atlas fix and accurate OOM/30s watchdog crash messages (`Ememas07#126`), wheel-ground crash guard (`#514`), `ClearArea` teleport crash fix (`+0x50b2645`), Wine command-list memory reset (`#515`), legacy `fg_backend=ngx` migration, and Native Photo Mode without overlay panels (`#496`).
+- **HDR, shaders & stability:** RenoDX.4 defaults to Vanilla with Classic LUT/root-signature fixes, bloom negative-channel clamp (#502), Radeon lamp shadow barriers (`tequila-dev#349`), RTX 50 breaking-glass guard, OptiScaler + DLSS INT8 mutual exclusion (with cleanup error reporting and env removal when off), and 10 ported GPL-3.0 peer fixes (Rum, Suspect, Darner).
+- **Mod Manager, Launcher & 15 languages:** automatic shared runtime DLL handoff on mod disable/remove, external-modification detection with **Accept changes**, RPF9 raw entry virtual overlays (`or-io`), optional-only sounds and empty `compat` fixes, opt-in dev updates off by default (`Ememas07#107`), Version Menu beside the version number, dated settings exports & import backups, **Benchmark V2 (Experimental)** with 10 scenes, AMD-only toggle display on non-AMD GPUs, 1-click Version Rollback, configurable **Screenshot** hotkey (`F12`, `Ememas07#115`), opt-in DualSense **Phone Calls on Controller** (off by default, `Ememas07#112`), last autosave on Native Quit Game (`Ememas07#108`), NR Preset `Auto/A/B` (`#517`), accurate CPU Profile async-compute status note, support report session version (`Ememas07#117`), Marketplace pagination/filtering, Ryzen X3D SMT warning, `Triangle/Y + D-Pad Down` chord, RTX 50 upscaling UX, and 100% translations across all 15 shipped locales.
+- **Shader note:** Native rebuilds `render.pack` automatically once on first launch; Classic refreshes changed programs automatically.
+
+## What's New in v1.0.1
+
+The full list is in [CHANGELOG.md](CHANGELOG.md).
+
+- **Less flicker at dusk and at night (Native):** plants and shop shelves with Max Ray Tracing or Steady Indirect Light.
+- **Picture and world:** fewer dots in leaves, hair and shadows, street lamps that light the road from afar, and shallow water at the right speed above 30 fps.
+- **New choices in the launcher:** render scale slider, third-person FOV, finer hair, and gap filling at camera cuts with DLSS Frame Generation (off by default).
+- **Frame generation:** opt-in XeSS Multi-Frame Generation through OptiScaler, and steadier 3x and 4x at a frame limit.
+- **Stability:** two vehicle crashes fixed, and shader preparation stops when the driver refuses every pipeline.
+- **Shader note:** Native `render.pack` rebuilds automatically once on first launch.
 
 ## What's New in v1.0.0
 

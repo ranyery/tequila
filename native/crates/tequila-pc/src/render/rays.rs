@@ -35,6 +35,7 @@ use super::views::Mapped;
 use crate::d3d::err;
 use crate::title::get;
 
+pub(super) mod bvh_mem_eh;
 mod numbers;
 mod prebuild;
 pub(super) use prebuild::{MAX_GEOMETRIES, Prebuild};
@@ -102,11 +103,11 @@ const UNKEPT: u32 = NOWHERE - 1;
 
 /// Kinds of structures, as the API numbers them: one of instances, one of geometry.
 pub(super) const TOP: u32 = 0;
-const BOTTOM: u32 = 1;
+pub(super) const BOTTOM: u32 = 1;
 pub(super) const ALLOW_UPDATE: u32 = 1;
 pub(super) const ALLOW_COMPACTION: u32 = 2;
-const FAST_TRACE: u32 = 4;
-const FAST_BUILD: u32 = 8;
+pub(super) const FAST_TRACE: u32 = 4;
+pub(super) const FAST_BUILD: u32 = 8;
 const PERFORM_UPDATE: u32 = 0x20;
 /// The flags a PC has. (The engine's others are the console's own.)
 const KNOWN: u32 = 0x3f;
@@ -115,9 +116,9 @@ const KNOWN: u32 = 0x3f;
 /// PC's two floats).
 const PACKED: u32 = 53;
 const SMALL: u32 = 16;
-const NUMBERS_16: u32 = 57;
+pub(super) const NUMBERS_16: u32 = 57;
 const NUMBERS_32: u32 = 42;
-const FLOATS_3: u32 = 6;
+pub(super) const FLOATS_3: u32 = 6;
 /// The bytes in front of positions in 8 bytes that say how to read them.
 pub(super) const SMALL_HEAD: u64 = 32;
 /// Words before a packed buffer's blocks, and the least it has behind them.
@@ -155,7 +156,6 @@ impl Inputs {
         Inputs { kind: BOTTOM, flags: FAST_TRACE, count: 0, layout: 0, at: 0 }
     }
 
-    #[cfg(test)]
     pub(super) fn new(kind: u32, flags: u32, count: u32, at: u64) -> Inputs {
         Inputs { kind, flags, count, layout: 0, at }
     }
@@ -390,6 +390,8 @@ struct Taken {
     len: u64,
     /// It lies in the stretch the engine deals out by itself.
     dealt: bool,
+    /// It lies among all others in place of a piece of the stretch that begins there ([`bvh_mem_eh`]), and goes with that at the latest.
+    instead: Option<u64>,
     built: Option<Built>,
     /// The lookup table publishes a geometry offset here (instances publish NOWHERE).
     geometry: bool,
@@ -457,6 +459,12 @@ pub(crate) struct Counts {
     pub(super) of_instances: AtomicU64,
     pub(super) instances: AtomicU64,
     pub(super) made_small: AtomicU64,
+    /// Those of them that were copied at their full size.
+    pub(super) kept_whole: AtomicU64,
+    /// Those that should have been, but the engine had too little room for them: made smaller all the same.
+    pub(super) no_room: AtomicU64,
+    /// Updates of a copy, at its full size or a smaller one.
+    pub(super) small_updated: AtomicU64,
     pub(super) unpacked: AtomicU64,
     pub(super) triangles: AtomicU64,
     /// Lists of builds that ran beside the graphics queue, times builds were recorded in the engine's order, and the bytes the first kind had
@@ -563,6 +571,8 @@ pub(crate) struct Rays {
     on: bool,
     /// Flags a structure is not brought up to date with, though it was built with them.
     not_again: u32,
+    /// Structures that take updates keep their full size: see [`Self::kept_whole`].
+    keep_whole: bool,
     /// One of AMD's cards: see [`Self::may_be_updated`] and [`Self::at_once`].
     radeon: Option<Radeon>,
     frame: AtomicU64,
@@ -704,7 +714,7 @@ pub(super) fn inputs(kind: u32, flags: u32, count: u32, instances: u64, descript
 }
 
 /// How much a structure takes, a build's own notes, and an update's.
-fn ask(device: &ID3D12Device5, inputs: &D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS) -> [u64; 3] {
+pub(super) fn ask(device: &ID3D12Device5, inputs: &D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS) -> [u64; 3] {
     let mut info = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO::default();
     // SAFETY: a description that lives for the call, and our own answer.
     unsafe { device.GetRaytracingAccelerationStructurePrebuildInfo(inputs, &mut info) };
@@ -791,6 +801,8 @@ impl Rays {
         // (The first of the pool is nobody's and stays noughts: where a program is led there, no triangle is found.)
         pool.take(ALIGN)?;
         let reaper = if async_drop { Reaper::shared() } else { None };
+        let keep_whole = keeps_whole(of_nvidia(device), crate::panels::f1::base::rig::on_wine(), std::env::var("LARP_PC_RT_KEEP_WHOLE").ok().as_deref());
+        tracing::info!("PC renderer: ray structures that take updates {} (LARP_PC_RT_KEEP_WHOLE)", if keep_whole { "keep their full size" } else { "are made smaller when the engine asks" });
         Ok(Rays {
             device: own,
             prebuild: prebuild::Shared::new(builds && rt_v2() && structures_opt()),
@@ -799,6 +811,7 @@ impl Rays {
             on: super::light::rays() && tier >= D3D12_RAYTRACING_TIER_1_1.0,
             builds,
             not_again: if of_nvidia(device) { ALLOW_COMPACTION } else { 0 },
+            keep_whole,
             radeon,
             structures,
             pool,
@@ -836,6 +849,14 @@ impl Rays {
     /// beside them either. (VODKA's, too.)
     pub(super) fn at_once(&self) -> Option<usize> {
         (self.radeon == Some(Radeon::Rdna2)).then_some(4)
+    }
+
+    /// Whether a structure built with `flags` keeps its full size where the engine wants it smaller. The engine shrinks what moves and then updates the
+    /// shrunken copy where it lies. On NVIDIA through vkd3d-proton such updates can end in reads from addresses nothing was ever bound to, and the card
+    /// is lost. The size the engine is told and the kind of copy have to agree. (After dekrom, larpcity/larp #4021, and lysergia25, #6204.)
+    pub(super) fn kept_whole(&self, flags: u32) -> bool {
+        const BOTH: u32 = ALLOW_COMPACTION | ALLOW_UPDATE;
+        self.keep_whole && flags & BOTH == BOTH
     }
 
     /// The flags a structure built with `flags` is brought up to date with.
@@ -990,7 +1011,7 @@ impl Rays {
         let mut stretches = self.dealt.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(i) = stretches.iter().position(|s| s.0 == at) {
             let (at, bytes) = stretches.swap_remove(i);
-            let left: Vec<_> = self.taken().extract_if(|a, _| (at..at + bytes).contains(a)).collect();
+            let left: Vec<_> = self.taken().extract_if(|a, t| (at..at + bytes).contains(a) || t.instead == Some(at)).collect();
             left.iter().for_each(|(at, t)| self.leaves(*at, t, now));
             self.structures.leave_bare(at, bytes, now);
             return true;
@@ -1327,11 +1348,12 @@ impl Rays {
     pub(crate) fn line(&self) -> String {
         let c = &self.counts;
         let n = |v: &AtomicU64| v.load(Relaxed);
-        let (mut alive, mut pieces, mut built) = (0u64, 0u64, 0u64);
+        let (mut alive, mut pieces, mut instead, mut built) = (0u64, 0u64, 0u64, 0u64);
         self.inspect(|taken| {
             for t in taken.values() {
                 alive += 1;
                 pieces += if t.dealt { t.len } else { 0 };
+                instead += if t.instead.is_some() { t.len } else { 0 };
                 built += u64::from(t.built.is_some());
             }
         });
@@ -1342,7 +1364,8 @@ impl Rays {
              {} triangles kept; {} lists of builds beside the graphics queue with {} KiB copied for them, {} times in its order; {alive} there ({built} built), {} MiB in pieces of the engine's {} MiB, {} MiB in all with {} MiB of memory, triangles beside them {} of {} MiB; \
              {} sizes asked, {} taken, {} given back, {} without memory; {} times one was named before it was built; \
              build calls: {} compute context, {} graphics with async off, {} captured, {} without a compute queue, {} eligible for async{}; \
-             {} file builds with matching metadata, packed indices reused {} on builds and {} on refits",
+             {} file builds with matching metadata, packed indices reused {} on builds and {} on refits; \
+             {} of those made smaller kept their full size, {} had no room for it; {} updates of such copies, full or smaller; {} MiB among all others in place of pieces",
             n(&c.built),
             n(&c.of_files),
             n(&c.anew),
@@ -1375,6 +1398,10 @@ impl Rays {
             n(&c.repeated_files),
             n(&c.indices_reused[0]),
             n(&c.indices_reused[1]),
+            n(&c.kept_whole),
+            n(&c.no_room),
+            n(&c.small_updated),
+            instead >> 20,
         )
     }
 }
@@ -1427,6 +1454,17 @@ fn recording_workers_share_the_same_built_structure_and_compaction_room() {
 }
 
 /// Whether the card is one of NVIDIA's. (Its driver may stop for good where a structure that can be made smaller is brought up to date as one.)
+fn keeps_whole(nvidia: bool, wine: bool, setting: Option<&str>) -> bool {
+    nvidia && wine && setting.is_none_or(|s| s.trim() != "0")
+}
+
+#[test]
+fn updated_structures_stay_whole_on_nvidia_under_wine_alone() {
+    assert!(keeps_whole(true, true, None) && keeps_whole(true, true, Some("1")));
+    assert!(!keeps_whole(true, true, Some(" 0 ")));
+    assert!(!keeps_whole(true, false, Some("1")) && !keeps_whole(false, true, None));
+}
+
 fn of_nvidia(device: &ID3D12Device) -> bool {
     // SAFETY: plain queries.
     unsafe {

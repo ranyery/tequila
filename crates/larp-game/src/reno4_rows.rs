@@ -460,7 +460,7 @@ const EXPOSURE_0_TO_2: &[Choice] = &[
 
 const fn reno4_default(field: usize) -> &'static str {
     match field {
-        0 => "photopic_drt",
+        0 => "vanilla",
         1 | 12 => "auto",
         2 => "203",
         4 => "1.00",
@@ -477,7 +477,7 @@ const RENO4_GAMUT: &[Choice] = &[c("auto", 0.0), c("dci_p3", 1.0), c("bt2020", 2
 const fn reno4_row(field: usize) -> Setting {
     let (key, label, about, choices, env): (&str, &str, &str, &[Choice], Option<&str>) = match field {
         0 => ("hdr_tonemap", "RenoDX tone mapper",
-            "Select Vanilla, Vanilla+, PhotopicDRT, PsychoV-37 or SDR inside HDR. PhotopicDRT is the default.",
+            "Select Vanilla, Vanilla+, PhotopicDRT, PsychoV-37 or SDR inside HDR. Vanilla is the default.",
             RENO4_MAPPERS, Some("LARP_HDR_TONEMAP")),
         1 => ("reno4_peak_nits", "RenoDX peak nits",
             "Set the RenoDX peak in nits (48 to 10000). Reset to use automatic brightness.",

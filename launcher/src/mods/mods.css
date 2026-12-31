@@ -868,3 +868,32 @@
 }
 .v-ini-row span:first-child { color: var(--text-2); overflow-wrap: anywhere; }
 .v-ini-row input[type="text"] { width: min(280px, 55%); }
+
+/* The line for players who read Chinese (community.js). */
+.mods-community {
+  margin: 12px 0 0;
+  color: var(--fg-muted);
+  font-size: 12px;
+  text-align: center;
+}
+
+.mods-community-link {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
+}
+
+.mods-community-link:hover,
+.mods-community-link:focus-visible {
+  color: var(--accent);
+}
+
+.mods-community small {
+  margin-left: 8px;
+  opacity: 0.75;
+}

@@ -22,18 +22,19 @@ const GAME: u8 = 0;
 const SOFT: u8 = 1;
 const FINE: u8 = 2;
 const FOLLOW: u8 = 3;
-static MENU: AtomicU8 = AtomicU8::new(SOFT);
+static MENU: AtomicU8 = AtomicU8::new(GAME);
 static HOOK: OnceLock<(usize, u8)> = OnceLock::new();
 
+fn menu_mode(value: Option<f64>) -> u8 {
+    match value {
+        Some(0.0) => GAME,
+        Some(_) => FINE,
+        None => GAME,
+    }
+}
+
 pub(super) fn sharper(value: Option<f64>) {
-    MENU.store(
-        match value {
-            Some(0.0) => GAME,
-            Some(_) => FINE,
-            None => SOFT,
-        },
-        Relaxed,
-    );
+    MENU.store(menu_mode(value), Relaxed);
 }
 
 pub(super) fn installed() -> bool {
@@ -111,7 +112,7 @@ extern "system" fn becomes(wanted: u8, now: u8, thing: usize) -> u32 {
     let Some(&(state, mode)) = HOOK.get() else { return wanted.into() };
     let mode = if mode == FOLLOW { MENU.load(Relaxed) } else { mode };
     // SAFETY: the title calls the replacement with its own object and the installed snapshot.
-    unsafe { grade(state, mode, wanted, now, thing, || super::texture_distance::saving() == 1.0) }.into()
+    unsafe { grade(state, mode, wanted, now, thing, super::texture_distance::tight) }.into()
 }
 
 /// # Safety
@@ -141,6 +142,7 @@ mod tests {
         for (text, mode) in [("game", GAME), ("soft", SOFT), ("1", SOFT), ("2", FINE), (" FINE ", FINE), ("?", FOLLOW)] {
             assert_eq!(configured(Some(text)), Some(mode));
         }
+        assert_eq!([None, Some(0.0), Some(1.0)].map(menu_mode), [GAME, GAME, FINE]);
     }
 
     #[test]

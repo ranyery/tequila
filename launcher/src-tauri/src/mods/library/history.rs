@@ -72,6 +72,8 @@ enum Source {
         set: Files,
         drop: Vec<String>,
         defaults: Option<Files>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        shared: Option<Files>,
     },
     Full(Package),
 }
@@ -146,6 +148,7 @@ impl Source {
                     set,
                     drop,
                     defaults: (base.defaults != old.defaults).then(|| old.defaults.clone()),
+                    shared: (base.shared != old.shared).then(|| old.shared.clone()),
                 };
                 best = Some((cost, patch));
             }
@@ -166,6 +169,7 @@ impl Source {
                 set,
                 drop,
                 defaults,
+                shared,
             } => {
                 let shelf = if from_previous {
                     &new.previous
@@ -184,6 +188,9 @@ impl Source {
                 if let Some(defaults) = defaults {
                     p.defaults = defaults;
                 }
+                if let Some(shared) = shared {
+                    p.shared = shared;
+                }
                 Some(p)
             }
         })
@@ -193,9 +200,15 @@ impl Source {
         match self {
             Self::Live => {}
             Self::Full(p) => gc::blobs(p, used),
-            Self::Patch { set, defaults, .. } => {
+            Self::Patch {
+                set,
+                defaults,
+                shared,
+                ..
+            } => {
                 used.extend(set.values().cloned());
                 used.extend(defaults.iter().flat_map(|d| d.values().cloned()));
+                used.extend(shared.iter().flat_map(|s| s.values().cloned()));
             }
         }
     }

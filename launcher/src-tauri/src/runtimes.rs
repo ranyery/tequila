@@ -335,7 +335,7 @@ const PACKAGES: &[Package] = &[
     Package {
         id: "streamline",
         title: "NVIDIA Streamline 2.14.16",
-        detail: "Native DLSS frame generation and Reflex (RTX 40/50 native; RTX 20/30 with MFG-Unlocker).",
+        detail: "Native DLSS frame generation and Reflex; also required by the experimental OptiScaler XeFG route on AMD/Intel.",
         folder: "streamline",
         source: Source::Archive {
             url: "https://github.com/NVIDIA-RTX/Streamline/releases/download/v2.14.16/streamline-sdk-v2.14.16.zip",
@@ -393,7 +393,7 @@ const PACKAGES: &[Package] = &[
     Package {
         id: "optiscaler",
         title: "OptiScaler v10.0.1-pre1 (nightly-20261229)",
-        detail: "Required bridge for dlssg-to-xefg Multi-Frame Generation (2×–6×) on GeForce RTX 20/30. Reuses the Intel XeSS runtime for libxess_fg.dll and libxell.dll.",
+        detail: "Required bridge for OptiScaler XeSS Multi-Frame Generation (2×–6×) on NVIDIA, AMD, and Intel GPUs. Reuses the Intel XeSS runtime for libxess_fg.dll and libxell.dll.",
         // Distinct from `<root>\OptiScaler` because Windows paths are case-insensitive.
         folder: "optiscaler-runtime",
         source: Source::Archive {
@@ -408,18 +408,18 @@ const PACKAGES: &[Package] = &[
     },
     Package {
         id: "dlssg-to-xefg",
-        title: "dlssg-to-xefg build-34",
-        detail: "Custom OptiScaler plugin translating DLSS Frame Generation to Intel XeSS Multi-Frame Generation (2×–6×) on RTX 20/30 (FakeMichau/dlssg-to-xefg).",
+        title: "dlssg-to-xefg build-37",
+        detail: "Custom OptiScaler plugin translating DLSS Frame Generation to Intel XeSS Multi-Frame Generation (2×–6×) across NVIDIA, AMD, and Intel GPUs (FakeMichau/dlssg-to-xefg).",
         folder: "dlssg-to-xefg",
         source: Source::Archive {
-            url: "https://github.com/FakeMichau/dlssg-to-xefg/releases/download/build-34/dlssg-to-xefg-34.zip",
-            pin: Some("b777b5dcd898cb4d4339a4b9632d9214aeb9ce06f891ec9255f4b93f909032b2"),
+            url: "https://github.com/FakeMichau/dlssg-to-xefg/releases/download/build-37/dlssg-to-xefg-37.zip",
+            pin: Some("58e57ba6f5ed555abafce7f237eb562f3a48371ad4c786391931e78240bdbc04"),
         },
         members: &[
             Member::new(
                 "dlssg_to_xefg_intel_is_better.dll",
                 "custom/dlssg-to-xefg/dlssg/dlssg_to_xefg_intel_is_better.dll",
-                "6080214269702289eb720ffd6dac12d44ab92cd82b3a901990826e87741dc474",
+                "b33753405d17fe92963ad09e829c07e47d9420da353def267921c20160f20064",
             ),
             Member::new(
                 "LICENSE",
@@ -1165,6 +1165,11 @@ mod tests {
         assert!(check_mfg_allowed("optiscaler", true).is_ok());
         assert!(check_mfg_allowed("dlssg-to-xefg", true).is_ok());
         assert!(check_mfg_allowed("xess", true).is_ok());
+        // The build in the title, the address and the hashes move together.
+        let Source::Archive { url, pin } = &dtx.source else { panic!("dlssg-to-xefg is an archive") };
+        assert!(dtx.title.ends_with("build-37") && url.ends_with("/build-37/dlssg-to-xefg-37.zip"));
+        assert_eq!(*pin, Some("58e57ba6f5ed555abafce7f237eb562f3a48371ad4c786391931e78240bdbc04"));
+        assert!(dtx.members.iter().any(|m| m.name == "dlssg_to_xefg_intel_is_better.dll" && m.sha256 == "b33753405d17fe92963ad09e829c07e47d9420da353def267921c20160f20064"));
         // Existing XeSS runtime pins match the exact DLLs required by OptiScaler + dlssg-to-xefg.
         assert!(xess.members.iter().any(|m| m.name == "libxess_fg.dll" && m.sha256 == "ec5e0c65e075570c6ede72618bb666d0be0c2e10b2ea9762c0fe8cb8e375ab27"));
         assert!(xess.members.iter().any(|m| m.name == "libxell.dll" && m.sha256 == "d2030dcd694fda8f2ec7e044b13e6db8f0b56d4ba9113a5efad334e3f3ded8c7"));

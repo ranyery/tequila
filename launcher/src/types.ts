@@ -52,7 +52,11 @@ export interface LaunchOptions {
   quadPrewarm: boolean
   rainBarriers: string | null
   amdFoliageFix: boolean
+  /** Native with DLSS or DLAA. On by default. */
+  fineHair: boolean
   rdna2ShadowFix: boolean
+  /** Native's early texture trimming. Off by default. */
+  memoryGovernor: boolean
   fsrFgMotion: boolean
   waterSparkles: boolean
   ultimateEdition: boolean
@@ -60,10 +64,16 @@ export interface LaunchOptions {
   dlssPreset: string
   rrPreset: 'default' | 'D' | 'E' | 'F'
   dlssInt8: string
+  /** Water in Ray Reconstruction's inputs. Off by default. */
+  rrWater: boolean
   /** What the DLSS INT8 package generates frames with: `dlss` or `xess`. */
   dlssInt8FgEngine: string
   rt: string
   rrForce: boolean
+  /** Stricter texture pacing in Native. Off is the usual pacing, not none. */
+  smoothTurns: boolean
+  /** Native: fill gaps at camera cuts with DLSS frame generation. */
+  fgFillGaps: boolean
   mipBias: number | null
   subrenderWorkers: number
   cpuProfile: string
@@ -88,6 +98,7 @@ export interface LaunchOptions {
   /** The Debug tab's text, one variable to a line. */
   debugVars: string
   rtFarObjects: boolean
+  consoleDetail: boolean
   sharpShadows: boolean
   dsTriggers: boolean
   dsTriggerStrength: string
@@ -96,6 +107,7 @@ export interface LaunchOptions {
   xboxTriggers: boolean
   dsHaptics: boolean
   dsSpeaker: 'off' | 'police' | 'all'
+  dsPhoneCalls: boolean
   dsPs5Feel: string
   dsHapticsGainDb: number | null
   dsSpeakerGainDb: number | null
@@ -105,6 +117,8 @@ export interface LaunchOptions {
   mfgUnlocker: string
   /** The MFG Unlocker generates with Intel XeSS ("XeMFG standalone"). */
   xemfgStandalone: boolean
+  /** The 3× or 4× of Frame Generation that XeMFG holds at 2×, for the time after it. Empty: none. */
+  fgBeforeXemfg: string
   /** OptiScaler v10 + dlssg-to-xefg + Intel XeSS Multi-Frame Generation (2×–6×) for RTX 20/30. */
   optiscalerXefg: boolean
   /** Multiplier for OptiScaler + dlssg-to-xefg MFG (2..=6). */
@@ -113,7 +127,7 @@ export interface LaunchOptions {
   fgCamera: string
   /** The cap on all frames shown, generated ones too: `off`, `auto` (just below the screen's refresh) or a rate. */
   frameCap: string
-  /** Updates may also be the pre-release builds of Ememas07/tequila. On by default. */
+  /** Updates may also be the pre-release builds of Ememas07/tequila. Opt-in. */
   allowDevUpdates: boolean
 }
 
@@ -196,6 +210,9 @@ export interface ReleaseEntry {
   checksumsUrl: string
   source: string
   isCurrent: boolean
+  isNewer: boolean
+  /** A release candidate, by its tag. */
+  candidate: boolean
 }
 
 export interface LaunchCommandPreview {
@@ -260,6 +277,7 @@ export interface Hardware {
   logicalCores: number
   os: string
   developerModeTip: boolean
+  smtTip: { cores: number; logical: number } | null
   cpu: { name: string | null; hybrid: boolean | null; x3d: boolean; logicalCores: number }
   cpuAuto: { profile: string | null; values: CpuProfileValues; reason: string }
   cpuProfiles: CpuProfile[]
@@ -390,6 +408,8 @@ export interface MfgStatus {
   path: string | null
   /** NVIDIA Streamline is there, without which a start does not use the file. */
   streamline: boolean
+  /** Intel's XeSS FG pair is installed and discoverable for XeMFG standalone. */
+  xessPair: boolean
 }
 
 export interface SetupCheck {

@@ -75,6 +75,8 @@
   "previewMissing": "Missing dependencies: {0}",
   "previewDestinations": "Destinations",
   "previewConfirm": "Install",
+  "previewReplaces": "Replaces existing files",
+  "previewReplaceConfirm": "Replace & install",
   "fileAdd": "New",
   "fileReplace": "Replaced",
   "fileMerge": "Settings merged",
@@ -100,5 +102,8 @@
   "filesDeleted": "Files deleted",
   "filesDeletedDetail": "Deleted outside Mod Manager: {0}",
   "filesDeletedOff": "Turned off because its files were deleted. Turn it on to restore them.",
-  "repair": "Repair"
+  "repair": "Repair",
+  "filesModified": "Changed on disk",
+  "filesModifiedDetail": "Changed outside Mod Manager: {0}",
+  "acceptChanges": "Accept changes"
 }

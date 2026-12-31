@@ -47,6 +47,8 @@ const BATCH_BYTES: usize = 4 << 20;
 const BATCH_ENTRIES: usize = 256;
 /// Others may read the files, not write them.
 const SHARE_READ: u32 = 1;
+/// Others may do with the files what they like: read, write, delete.
+const SHARE_ALL: u32 = 7;
 
 pub(super) type Name = u128;
 
@@ -204,6 +206,8 @@ impl Coming {
 #[derive(Default)]
 struct Counts {
     found: AtomicU64,
+    /// What the driver made anew, written by now or not.
+    new: AtomicU64,
     refused: AtomicU64,
     damaged: AtomicU64,
     written: AtomicU64,
@@ -298,6 +302,41 @@ fn read_all(file: &File, bytes: &mut [u8], mut at: u64) -> std::io::Result<()> {
         (done, at) = (done + n, at + n as u64);
     }
     Ok(())
+}
+
+/// Both files begin with `head`.
+fn heads(code: &File, list: &File, head: &[u8; HEAD]) -> bool {
+    [code, list].iter().all(|f| {
+        let mut have = [0; HEAD];
+        read_all(f, &mut have, 0).is_ok() && have == *head
+    })
+}
+
+/// Reads all contiguous, verified entries from `list` that lie within `code`.
+fn scan_entries(code: &File, list: &File) -> std::io::Result<(Map<Name, Place>, u64, u64, bool)> {
+    let code_len = code.metadata()?.len();
+    let list_len = list.metadata()?.len();
+    let (mut list_end, mut end) = (HEAD as u64, HEAD as u64);
+    let count = list_len.saturating_sub(list_end) / ENTRY as u64;
+    // Pre-size for the whole index, but bound speculative allocation for a damaged or sparse list.
+    let capacity = count.min(code_len.saturating_sub(end)).min(1 << 20) as usize;
+    let mut known = Map::with_capacity_and_hasher(capacity, Default::default());
+    let mut entries = vec![0; count.min(READ_ENTRIES as u64) as usize * ENTRY];
+    'scan: while list_len.saturating_sub(list_end) >= ENTRY as u64 {
+        let bytes = (list_len - list_end).min(entries.len() as u64) as usize;
+        let batch = &mut entries[..bytes - bytes % ENTRY];
+        read_all(list, batch, list_end)?;
+        for e in batch.as_chunks::<ENTRY>().0 {
+            let Some((name, p)) = read_entry(e) else { break 'scan };
+            if p.at != end || p.len == 0 || p.len > code_len.saturating_sub(end) {
+                break 'scan;
+            }
+            known.insert(name, p);
+            end += p.len;
+            list_end += ENTRY as u64;
+        }
+    }
+    Ok((known, list_end, end, (list_end, end) != (list_len, code_len)))
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -479,29 +518,8 @@ impl Compiled {
                 f.set_len(0).and_then(|()| write_all(f, &head, 0)).map_err(of)?;
             }
         }
-        let code_len = code.metadata().map_err(of)?.len();
-        let list_len = list.metadata().map_err(of)?.len();
-        let (mut list_end, mut end) = (HEAD as u64, HEAD as u64);
-        let count = (list_len - list_end) / ENTRY as u64;
-        // Pre-size for the whole index, but bound speculative allocation for a damaged or sparse list.
-        let capacity = count.min(code_len - end).min(1 << 20) as usize;
-        let mut known = Map::with_capacity_and_hasher(capacity, Default::default());
-        let mut entries = vec![0; count.min(READ_ENTRIES as u64) as usize * ENTRY];
-        'scan: while list_len.saturating_sub(list_end) >= ENTRY as u64 {
-            let bytes = (list_len - list_end).min(entries.len() as u64) as usize;
-            let batch = &mut entries[..bytes - bytes % ENTRY];
-            read_all(&list, batch, list_end).map_err(of)?;
-            for e in batch.as_chunks::<ENTRY>().0 {
-                let Some((name, p)) = read_entry(e) else { break 'scan };
-                if p.at != end || p.len == 0 || p.len > code_len.saturating_sub(end) {
-                    break 'scan;
-                }
-                known.insert(name, p);
-                end += p.len;
-                list_end += ENTRY as u64;
-            }
-        }
-        if (list_end, end) != (list_len, code_len) {
+        let (known, mut list_end, mut end, incomplete) = scan_entries(&code, &list).map_err(of)?;
+        if incomplete {
             tracing::warn!("PC renderer: incomplete pipeline cache in {}, keeping {} whole entries", folder.display(), (list_end - HEAD as u64) / ENTRY as u64);
         }
         code.set_len(end).and_then(|()| list.set_len(list_end)).map_err(of)?;
@@ -555,6 +573,36 @@ impl Compiled {
         Ok(Compiled { prefix, code, known, shared_reads, coming, to_write: Some(to_write), writer: Some(writer), counts })
     }
 
+    /// Opens an existing cache read-only when another program holds it (antivirus, backup, or an earlier start).
+    /// Leaves `prefix` unmapped so an external truncation cannot fault on read; every blob is checksum-verified.
+    pub(crate) fn open_to_read(folder: &Path, head: [u8; HEAD]) -> Result<Compiled, String> {
+        let file = |name: &str| {
+            let path = folder.join(name);
+            OpenOptions::new().read(true).share_mode(SHARE_ALL).open(&path).map_err(|e| format!("{}: {e}", path.display()))
+        };
+        let (code, list) = (file(CODE)?, file(LIST)?);
+        if !heads(&code, &list, &head) {
+            return Err(format!("the kept pipelines in {}: of another card, driver or Direct3D", folder.display()));
+        }
+        let (known, ..) = scan_entries(&code, &list).map_err(|e| format!("the kept pipelines in {}: {e}", folder.display()))?;
+        let shared_reads = super::dlss_inputs::says("LARP_PC_PSO_SHARED_READS");
+        Ok(Compiled {
+            prefix: None,
+            code: Arc::new(code),
+            known: Arc::new(RwLock::new(known)),
+            shared_reads,
+            coming: Arc::new(Coming::new(false)),
+            to_write: None,
+            writer: None,
+            counts: Arc::default(),
+        })
+    }
+
+    /// Whether newly compiled pipelines are persisted (`Compiled::open`); false for `Compiled::open_to_read`.
+    pub(crate) fn keeps(&self) -> bool {
+        self.to_write.is_some()
+    }
+
     // Keep the index locked only for the lookup. File reads and checksums can run concurrently in both modes.
     fn lookup<T>(&self, read: impl FnOnce(&Map<Name, Place>) -> T) -> T {
         if self.shared_reads {
@@ -599,6 +647,7 @@ impl Compiled {
 
     /// Keeps what was made. It is written soon.
     pub(super) fn put(&self, name: Name, blob: Vec<u8>) {
+        self.counts.new.fetch_add(1, Relaxed);
         if blob.is_empty() {
             self.counts.not_written.fetch_add(1, Relaxed);
             return;
@@ -621,6 +670,11 @@ impl Compiled {
 
     pub(crate) fn len(&self) -> usize {
         self.lookup(Map::len)
+    }
+
+    /// How many the driver made anew since this was opened.
+    pub(super) fn new_ones(&self) -> u64 {
+        self.counts.new.load(Relaxed)
     }
 
     pub(super) fn not_written(&self) -> u64 {
@@ -924,6 +978,21 @@ pub(super) mod tests {
         assert!(Compiled::open(&at, head(1)).is_err());
         println!("{}", kept.line());
         drop(kept);
+
+        // Another program holds the files read-only (e.g. a scanner or copy tool): read what is there without modifying them.
+        let theirs = [CODE, LIST].map(|name| OpenOptions::new().read(true).share_mode(SHARE_READ).open(at.join(name)).unwrap());
+        let sizes = || [CODE, LIST].map(|name| std::fs::metadata(at.join(name)).unwrap().len());
+        let before = sizes();
+        assert!(Compiled::open(&at, head(1)).is_err());
+        let read = Compiled::open_to_read(&at, head(1)).expect("the files, to read");
+        assert!(!read.keeps() && read.prefix.is_none() && read.len() == 20 && read.get(19) == Some(blob(19, 19_000)) && read.get(3) == Some(blob(99, 77)));
+        read.put(22, blob(22, 100));
+        assert!(!read.has(22) && read.not_written() == 1);
+        assert!(Compiled::open_to_read(&at, head(2)).is_err(), "another driver's");
+        drop((read, theirs));
+        assert_eq!(sizes(), before);
+        assert!(Compiled::open_to_read(&at.join("none"), head(1)).is_err());
+        assert!(open(1).keeps());
 
         let all = |kept: &Compiled, count: usize| {
             assert_eq!(kept.len(), count);

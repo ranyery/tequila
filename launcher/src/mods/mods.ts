@@ -7,6 +7,8 @@
 import { invoke } from '@tauri-apps/api/core'
 import { getCurrentWebview } from '@tauri-apps/api/webview'
 import { open } from '@tauri-apps/plugin-dialog'
+import { getLanguage, t } from '../i18n'
+import { communityNoticeHtml } from './community.js'
 import strings from './strings.json'
 
 type ProblemCode = 'broken' | 'not64Bit' | 'notDll' | 'unreadable' | 'duplicate' | 'missingDlls'
@@ -40,7 +42,7 @@ interface Library {
   missing: Record<string,string[]>, catalog: [string,string,string][], error: string
   warnings: Record<string,string[]>, ignored: string[], undo: string | null
   configurable: string[], off_inside: string[]
-  deleted: Record<string,string[]>, gone: string[], broken: string[]
+  deleted: Record<string,string[]>, modified?: Record<string,string[]>, gone: string[], broken: string[]
     marketplace: { title: string, version: string | null, enabled: boolean }[]
 }
 export interface ModList {
@@ -78,6 +80,8 @@ interface Preview {
   conflicts: string[]
   blockers: string[]
   notes: string[]
+  /** Files of other installed mods that installing would replace. */
+  overlaps: string[]
 }
 
 interface InstallReport {
@@ -295,7 +299,7 @@ export function createModsPage(host: ModsHost): ModsPage {
 
   function renderPreview(): string {
     if (!pending) return ''
-    const { packages, conflicts, blockers, notes: remarks } = pending.preview
+    const { packages, conflicts, blockers, notes: remarks, overlaps = [] } = pending.preview
     const actions: Record<string, string> = {
       add: strings.fileAdd, replace: strings.fileReplace, merge: strings.fileMerge,
       keep: strings.fileKeep, same: strings.fileSame, remove: strings.fileRemove,
@@ -325,12 +329,13 @@ export function createModsPage(host: ModsHost): ModsPage {
     return `<section class="v-preview" aria-label="${strings.previewTitle}">
       <h3>${strings.previewTitle}</h3>
       ${problems(strings.previewBlocked, blockers)}
+      ${problems(strings.previewReplaces, overlaps)}
       ${problems(strings.previewConflicts, conflicts)}
       ${remarks.map(line => `<p>${esc(line)}</p>`).join('')}
       ${body}
       <div class="v-preview-actions">
         <button type="button" class="btn sm ghost" data-action="mods-preview-cancel">${strings.cancel}</button>
-        <button type="button" class="btn sm primary" data-action="mods-preview-confirm" ${locked() || blockers.length ? 'disabled' : ''}>${strings.previewConfirm}</button>
+        <button type="button" class="btn sm primary" data-action="mods-preview-confirm" ${locked() || blockers.length ? 'disabled' : ''}>${overlaps.length ? strings.previewReplaceConfirm : strings.previewConfirm}</button>
       </div>
     </section>`
   }
@@ -339,6 +344,8 @@ export function createModsPage(host: ModsHost): ModsPage {
     const data = list?.compatibility
     if (!data) return ''
     const chip = (value: string) => `<span data-no-i18n>${esc(value)}</span>`
+    // Each part is an element of its own, so the ones Tequila words are translated and the file names stay.
+    const parts = (caps: string) => caps.split(' · ').map(part => `<span>${esc(part)}</span>`).join(' · ')
     const names = (group: string[]) => group.length
       ? `<div class="modkit-tags">${group.map(chip).join('')}</div>` : ''
     const auto = data.automatic ?? []
@@ -361,12 +368,12 @@ export function createModsPage(host: ModsHost): ModsPage {
       ${data.warnings.map(w => `<p class="mods-problem">${esc(w)}</p>`).join('')}
       ${data.catalogSize ? `<details class="modkit-fold"><summary>Automatic profiles <span>${auto.length} detected · ${ready} ready · ${data.catalogSize} in catalog</span></summary>
         <p>Tequila checks installed files on each Native start. Settings apply when the required modules load. Script profiles check the Luau host only.</p>
-        ${auto.map(([id, name, caps, enabled]) => `<div class="modkit-line modkit-auto"><div><strong data-no-i18n>${esc(name)}</strong><span class="modkit-hint" data-no-i18n>${esc(caps)}</span></div>
+        ${auto.map(([id, name, caps, enabled]) => `<div class="modkit-line modkit-auto"><div><strong data-no-i18n>${esc(name)}</strong><span class="modkit-hint">${parts(caps)}</span></div>
           <label class="switch"><input type="checkbox" data-mod-profile="auto:${esc(id)}" aria-label="Enable automatic profile ${esc(name)}" ${enabled ? 'checked' : ''} ${lock}><span class="switch-track"></span></label></div>`).join('')}
       </details>` : ''}
-      ${data.profiles.map(([id, capabilities, enabled]) => `<div class="modkit-line"><div><strong data-no-i18n>${esc(id)}</strong><span class="modkit-hint">${esc(capabilities)}</span></div>
+      ${data.profiles.map(([id, capabilities, enabled]) => `<div class="modkit-line"><div><strong data-no-i18n>${esc(id)}</strong><span class="modkit-hint">${parts(capabilities)}</span></div>
         <label class="switch"><input type="checkbox" data-mod-profile="${esc(id)}" aria-label="Enable profile ${esc(id)}" ${enabled ? 'checked' : ''} ${lock}><span class="switch-track"></span></label></div>`).join('')}
-      ${data.runtime.length ? `<details class="modkit-fold" open><summary>Last Native launch <span data-no-i18n>${esc(data.lastRun)} UTC</span></summary>${names(data.runtime)}</details>` : ''}
+      ${data.runtime.length ? `<details class="modkit-fold" open><summary>Last Native launch <span data-no-i18n>${esc(data.lastRun)} UTC</span></summary><div class="modkit-tags">${data.runtime.map(line => `<span>${esc(line)}</span>`).join('')}</div></details>` : ''}
       ${inventory.length ? `<details class="modkit-fold"><summary>Plugin and script files</summary>${names(inventory)}</details>` : ''}
       <details class="modkit-fold"><summary>How to use profiles</summary>
         <p>Known mods are detected automatically. For custom settings, add a manual override under <code>compat/&lt;name&gt;/profile.ini</code>. Use Refresh to rescan. Profiles apply on the next Native start. Turning off a profile leaves the mod and built-in engine support in place.</p>
@@ -408,6 +415,7 @@ export function createModsPage(host: ModsHost): ModsPage {
         </div></div>
         <nav class="v-nav" aria-label="Mod Manager sections">${sections.map(page).join('')}</nav>`
     const note=(s:string,b='')=>`<div class="v-note"><span>${esc(s)}</span>${b}</div>`
+    // Names of mods and files are shown as they are; a caller passes its own words through t().
     const line=(title:string,meta:string,tools:string,status='',tag='',below='')=>`<div class="v-line" data-match="${esc((title+' '+meta).toLowerCase())}">
       <div class="v-name"><strong data-no-i18n>${esc(title)}</strong><span data-no-i18n>${esc(meta)}</span></div>
       <span class="v-state ${tag}">${esc(status)}</span><div class="v-controls">${tools}</div>${below}</div>`
@@ -429,22 +437,23 @@ export function createModsPage(host: ModsHost): ModsPage {
       // VISE stays off by default; turning it on here downloads and installs the pinned runner automatically.
       const vise=releases.find(r=>r.id==='vise')
       const ownVise=vise && !selected('vise') && !lib.hosts.includes('vise')
-      if (vise && ownVise) body+=line(vise.name,`${vise.version} · Downloaded when you turn it on · Runs VISE mods and Luau scripts. While it is on, some of Tequila’s CPU optimizations are off.`,
+      if (vise && ownVise) body+=line(vise.name,t('{0} · Downloaded when you turn it on · Runs VISE mods and Luau scripts. While it is on, some of Tequila’s CPU optimizations are off.',vise.version),
         `<label class="switch"><input type="checkbox" data-vise aria-label="Enable ${esc(vise.name)}" ${lock}><span class="switch-track"></span></label>`,'Off','idle')
       body+=packages.map(p=>{
         const missingFiles=missing[p.id]||[]
         const files=[...new Set(Object.keys(p.files).map(f=>f.split('/').pop()))].join(', ')
-        const detail=[p.manual?'Manual':p.version,files].filter(Boolean).join(' · ')
+        const detail=[p.manual?t('Manual'):p.version,files].filter(Boolean).join(' · ')
         const toggle=`<label class="switch"><input type="checkbox" data-vtoggle="${esc(p.id)}" aria-label="Enable ${esc(p.title)}" ${p.enabled?'checked':''} ${lock}><span class="switch-track"></span></label>`
         const inside=lib.off_inside.includes(p.id)
         const lost=(lib.deleted[p.id]||[]).map(f=>f.split('/').pop())
-      const why=lost.length?fill(strings.filesDeletedDetail,[...new Set(lost)].join(', ')):!p.enabled&&lib.broken.includes(p.id)?strings.filesDeletedOff:''
-      const state=!p.enabled?'Disabled':off?'Paused':lost.length?strings.filesDeleted:missingFiles.length?'Missing files':inside?strings.internallyDisabled:'Enabled'
+        const changed=(lib.modified?.[p.id]||[]).map(f=>f.split('/').pop())
+        const why=lost.length?t(strings.filesDeletedDetail,[...new Set(lost)].join(', ')):changed.length?t(strings.filesModifiedDetail,[...new Set(changed)].join(', ')):!p.enabled&&lib.broken.includes(p.id)?t(strings.filesDeletedOff):''
+        const state=!p.enabled?'Disabled':off?'Paused':lost.length?strings.filesDeleted:changed.length?strings.filesModified:missingFiles.length?'Missing files':inside?strings.internallyDisabled:'Enabled'
         const settings=lib.configurable.includes(p.id)?action('ini',p.id,editor?.id===p.id?strings.iniClose:strings.iniOpen):''
-        const tools=(lost.length?action('repair',p.id,strings.repair):'')+settings+(p.manual?action('adopt',p.id,'Import'):'')+(p.manual&&p.enabled?'':action('remove',p.id,'Remove'))+toggle
-        return line(p.title,why||(missingFiles.length?'Needs '+missingFiles.join(', '):detail),tools,state,!p.enabled||off?'idle':lost.length||missingFiles.length||inside?'warn':'on',rowWarnings(lib,p.id,lock)+rowSettings(p.id,lock))
+        const tools=(lost.length?action('repair',p.id,strings.repair):'')+(changed.length?action('sync',p.id,strings.acceptChanges):'')+settings+(p.manual?action('adopt',p.id,'Import'):'')+(p.manual&&p.enabled?'':action('remove',p.id,'Remove'))+toggle
+        return line(p.title,why||(missingFiles.length?t('Needs {0}',missingFiles.join(', ')):detail),tools,state,!p.enabled||off?'idle':lost.length||changed.length||missingFiles.length||inside?'warn':'on',rowWarnings(lib,p.id,lock)+rowSettings(p.id,lock))
       }).join('')
-      body+=lib.marketplace.map(m=>line(m.title,['Marketplace',m.version].filter(Boolean).join(' · '),'<button type="button" class="btn sm ghost" data-tab="Marketplace">Manage</button>',!m.enabled?'Disabled':off?'Paused':'Enabled',!m.enabled||off?'idle':'on')).join('')
+      body+=lib.marketplace.map(m=>line(m.title,[t('Marketplace'),m.version].filter(Boolean).join(' · '),'<button type="button" class="btn sm ghost" data-tab="Marketplace">Manage</button>',!m.enabled?'Disabled':off?'Paused':'Enabled',!m.enabled||off?'idle':'on')).join('')
       if (!packages.length && !lib.marketplace.length && !ownVise) body+='<div class="v-empty">Drop a ZIP here or choose Install mod to start your library.</div>'
     } else if(section==='Browse' || section==='Updates') {
       const browse=section==='Browse'
@@ -462,20 +471,20 @@ export function createModsPage(host: ModsHost): ModsPage {
       if(browse){
         body+=`<h3>Compatibility profiles · ${lib.catalog.length}</h3>`+lib.catalog.map(([id,n,f])=>line(n,f,'',selected(id)?'Detected':'Profile only',selected(id)?'on':'idle')).join('')
       } else {
-        body+='<h3>Version history</h3>'+ (lib.rollback.map(id=>line(selected(id)?.title||id,'Previous package',action('rollback',id,selected(id)?'Roll back':'Restore'))).join('')||note('Previous versions will appear after an update or removal.'))
+        body+='<h3>Version history</h3>'+ (lib.rollback.map(id=>line(selected(id)?.title||id,t('Previous package'),action('rollback',id,selected(id)?'Roll back':'Restore'))).join('')||note('Previous versions will appear after an update or removal.'))
         body+=`<h3>Signed compatibility catalog</h3><p>Use an HTTPS address and an Ed25519 public key from a publisher you trust. The first successful update pins the key. Current revision ${lib.serial}.</p>
          <div class="v-form"><input id="v-url" aria-label="Catalog URL" placeholder="https://…" value="${esc(lib.feed)}"><input id="v-key" aria-label="Public key" placeholder="Public key · 64 hex digits" value="${esc(lib.key)}" ${lib.key?'readonly':''}>${action('feed','','Check for updates')}</div>`
       }
     } else if(section==='Collections'){
       body='<h3>Launch collections</h3><p>Switches apply immediately to files managed here. Vanilla and Safe mode suppress loading on launch. Save your selection to customize a preset.</p>'
       const desc:Record<string,string>={Story:'All except FasterMP',Multiplayer:'FasterMP and recognized input mods only',Vanilla:'Launch without mods',Custom:'Your selection before switching presets'}
-      body+=[...new Set([...Object.keys(desc),...lib.presets])].map(s=>line(s,lib.presets.includes(s)?'Saved selection':desc[s]||'',action('preset',s,lib.active===s?'Selected':'Apply',false,lib.active===s),lib.active===s?'Current':'','on')).join('')
+      body+=[...new Set([...Object.keys(desc),...lib.presets])].map(s=>line(desc[s]?t(s):s,t(lib.presets.includes(s)?'Saved selection':desc[s]||''),action('preset',s,lib.active===s?'Selected':'Apply',false,lib.active===s),lib.active===s?'Current':'','on')).join('')
       body+=`<h3>Save current selection</h3><div class="v-form"><input id="v-name" aria-label="Collection name" placeholder="Collection name" maxlength="60">${action('save','','Save collection',true)}</div>`
     } else if(section==='Diagnostics'){
-      body='<h3>Recovery</h3>'+line('Safe mode','Launch without loading mods until you turn this off.',action('safe','',lib.safe?'Turn off':'Turn on'),lib.safe?'On':'Off')
-       +line('Last install',selected(lib.last)?.title||'No recent installation',action('last','','Disable last mod',false,!selected(lib.last)?.enabled))
-       +line('Last clean exit','Restore the managed selection from a successful session.',action('good','','Restore',false,!lib.good))
-       +line('Diagnostic report','Save locally in ModLibrary/diagnostics.json',action('report','','Export JSON'))
+      body='<h3>Recovery</h3>'+line(t('Safe mode'),t('Launch without loading mods until you turn this off.'),action('safe','',lib.safe?'Turn off':'Turn on'),lib.safe?'On':'Off')
+       +line(t('Last install'),selected(lib.last)?.title||t('No recent installation'),action('last','','Disable last mod',false,!selected(lib.last)?.enabled))
+       +line(t('Last clean exit'),t('Restore the managed selection from a successful session.'),action('good','','Restore',false,!lib.good))
+       +line(t('Diagnostic report'),t('Save locally in ModLibrary/diagnostics.json'),action('report','','Export JSON'))
        +compatibility(lock)
     } else {
       body=note('Order controls apply to native modules in mods/. VISE and ViceHook manage their own plugins.',`<button class="btn sm" data-action="${list?.allOff?'mods-all-on':'mods-all-off'}" ${lock}>${list?.allOff?'Enable mods':'Turn all off'}</button>`)+`<div class="card">${rows}</div>`
@@ -558,7 +567,7 @@ export function createModsPage(host: ModsHost): ModsPage {
 
     if(list?.library){
       queueMicrotask(filterLibrary)
-      return libraryView(list.library,lock,rows)
+      return libraryView(list.library,lock,rows)+communityNoticeHtml(getLanguage())
     }
     return `
     <div class="runtimes-stack mods-page${dropping ? ' mods-dropping' : ''}">
@@ -581,6 +590,7 @@ export function createModsPage(host: ModsHost): ModsPage {
       ${renderCallouts()}
       ${compatibility(lock)}
       <section class="card" aria-label="${strings.listLabel}">${rows}</section>
+      ${communityNoticeHtml(getLanguage())}
       ${dropping ? `<div class="mods-drop" aria-hidden="true"><span>${strings.dropTitle}</span></div>` : ''}
     </div>`
   }
@@ -665,7 +675,7 @@ export function createModsPage(host: ModsHost): ModsPage {
     document.querySelector<HTMLElement>('[data-action="mods-preview-cancel"]')?.focus()
   }
 
-  async function install(sources: string[]): Promise<void> {
+  async function install(sources: string[], replaceOwned: boolean): Promise<void> {
     if (!sources.length) return
     if (locked()) {
       host.notice(busy ? strings.busy : strings.cannotDrop, true)
@@ -675,7 +685,7 @@ export function createModsPage(host: ModsHost): ModsPage {
     notes = []
     installing = true
     // The preview named what gets replaced, so this is the yes to it.
-    const work = run<InstallReport>('manage_library', { op:'add', id:'', value:'', sources, overwrite: true }, report => report.list)
+    const work = run<InstallReport>('manage_library', { op:'add', id:'', value:'', sources, overwrite: true, replaceOwned }, report => report.list)
     redraw()
     const report = await work
     if (!report) return
@@ -770,7 +780,7 @@ export function createModsPage(host: ModsHost): ModsPage {
           await pick(true)
           return true
         case 'mods-preview-confirm':
-          if (pending) await install(pending.sources)
+          if (pending) await install(pending.sources, !!pending.preview.overlaps?.length)
           return true
         case 'mods-preview-cancel':
           pending = undefined

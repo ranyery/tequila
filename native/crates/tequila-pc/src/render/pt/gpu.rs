@@ -3,7 +3,7 @@
 use super::{
     Lane,
     camera::{self, Frame},
-    live_shaders, probe_timing, reservoir, reuse, scene,
+    live_shaders, probe_timing, reservoir, reuse, scene, slot_table,
 };
 use crate::render::{
     passes::{self, Is, Seen, turn, turn_batch},
@@ -225,7 +225,7 @@ pub(super) fn write_uav(
 }
 
 use super::{Refusal, SceneHandle, sun};
-use crate::render::{space::Space, views::PtSlots};
+use crate::render::{files::Shows, space::Space};
 type List = ID3D12GraphicsCommandList7;
 pub(super) fn fits(texture: &ID3D12Resource, size: [u32; 2]) -> bool {
     let desc = unsafe { texture.GetDesc() };
@@ -258,6 +258,9 @@ pub(super) struct Slot {
     stats: ID3D12Resource,
     pub upload: Mapped,
     slots: Option<Mapped>,
+    rest: slot_table::Rest,
+    /// `LARP_PC_PT_CPU_OPT` as it was when this flight was made.
+    cpu_opt: bool,
     lights: Option<Mapped>,
     pub keep: Vec<ID3D12Resource>,
     programs: Vec<Arc<Pass>>,
@@ -281,6 +284,8 @@ impl Slot {
             stats: uav(device, STATS_BYTES)?,
             upload,
             slots: None,
+            rest: Default::default(),
+            cpu_opt: super::cpu_opt_enabled(),
             lights: None,
             keep: Vec::new(),
             programs: Vec::new(),
@@ -320,12 +325,13 @@ impl Slot {
         }
         self.lights.as_ref().ok_or_else(|| "PT lights".into())
     }
-    fn upload_slots(
+    /// Memory of this flight's own with room for the table and the line behind it, and how many lines the program may read.
+    fn room_for_slots(
         &mut self,
         device: &ID3D12Device,
         meta: &[scene::PtSlotMeta],
         extra: Option<(u32, scene::PtSlotMeta)>,
-    ) -> Result<u64, String> {
+    ) -> Result<usize, String> {
         let count = extra.map_or(meta.len(), |(i, _)| i as usize + 1);
         if count < meta.len() || count > crate::render::views::SLOTS as usize {
             return Err("PT material slot outside heap".into());
@@ -341,7 +347,39 @@ impl Slot {
                 count
             };
             self.slots = Some(Mapped::new(device, (capacity * size_of::<scene::PtSlotMeta>()) as u64)?);
+            self.rest = Default::default();
         }
+        Ok(count)
+    }
+    /// The table for the card, without what the title never wrote.
+    fn tell_slots(
+        &mut self,
+        device: &ID3D12Device,
+        reach: &mut slot_table::Reach,
+        meta: &[scene::PtSlotMeta],
+        written: impl Fn(usize) -> bool,
+        extra: Option<(u32, scene::PtSlotMeta)>,
+    ) -> Result<u64, String> {
+        if !self.cpu_opt {
+            return self.upload_slots(device, meta, extra);
+        }
+        self.room_for_slots(device, meta, extra)?;
+        let target = self.slots.as_ref().ok_or("PT slots")?;
+        let room = target.bytes as usize / size_of::<scene::PtSlotMeta>();
+        let lines = &meta[..reach.of(meta.len(), written)];
+        // SAFETY: `room_for_slots` made room for both and has `rest` begin anew with new memory. It is private to this
+        // flight until its last submission retires, and `reach`, which belongs to the pool of all flights, only grows.
+        unsafe { self.rest.write(lines, target.cpu as *mut _, room, extra) };
+        Ok(target.va)
+    }
+    fn upload_slots(
+        &mut self,
+        device: &ID3D12Device,
+        meta: &[scene::PtSlotMeta],
+        extra: Option<(u32, scene::PtSlotMeta)>,
+    ) -> Result<u64, String> {
+        let count = self.room_for_slots(device, meta, extra)?;
+        self.rest = Default::default();
         let target = self.slots.as_ref().ok_or("PT slots")?;
         // SAFETY: private to this flight until its last submission retires.
         // No other draw's transient descriptors may pass the shader's bounds check.
@@ -435,7 +473,8 @@ struct Half {
 struct Pool {
     flights: Vec<Slot>,
     programs: std::collections::HashMap<&'static str, Arc<Pass>>,
-    slots: PtSlots,
+    slots: slot_table::Looks,
+    reach: slot_table::Reach,
     /// The slot that showed the material table last.
     material: u32,
     halves: [Option<Half>; 2],
@@ -765,11 +804,12 @@ fn material_view(
     Some((spare, Some(scene::PtSlotMeta::new(RAW, true, 0, bias, len as u32))))
 }
 
+fn is(line: &scene::PtSlotMeta, kind: u8, len: u32) -> bool {
+    line.is_resident() && line.kind() == kind && line.byte_length >= len
+}
+
 fn valid(meta: &[scene::PtSlotMeta], slot: u32, kind: u8, len: u32) -> bool {
-    slot != 0
-        && meta
-            .get(slot as usize)
-            .is_some_and(|m| m.is_resident() && m.kind() == kind && m.byte_length >= len)
+    slot != 0 && meta.get(slot as usize).is_some_and(|m| is(m, kind, len))
 }
 
 struct Prepared {
@@ -817,10 +857,9 @@ fn prepare(
         Lane::Indirect => 1,
     };
     if matches!(shader, 0 | 3 | 7 | 8) {
-        let meta = pool.slots.snapshot(v).unwrap_or_default();
         let hit = scene::select_hit_scene(hit).filter(|h| h.tlas_roots == s.roots && h.is_valid_for_probe());
         let records = hit.and_then(|h| address(r, h.hit_records_title_va, h.hit_records_bytes));
-        let exp = exposure(r, exp).filter(|&(slot, _)| valid(meta, slot, RAW, 12));
+        let exp = exposure(r, exp);
         live.bounce[5] = exp.map_or(0, |e| e.0);
         let expected = [
             (RAW, 1844),
@@ -834,13 +873,23 @@ fn prepare(
             (RAW, 4),
             (RAW, 584),
         ];
-        for (slot, (kind, min)) in live.bounce.iter_mut().zip(expected) {
-            if kind == 0 || !valid(meta, *slot, kind, min) {
-                *slot = 0;
+        // The diffuse bounce asks for these ten alone, the others for any slot a ray may meet.
+        let (meta, mut known) = if shader == 3 && slot.cpu_opt {
+            let asked: slot_table::Asked = std::array::from_fn(|i| (live.bounce[i], expected[i].0));
+            (Default::default(), pool.slots.few(v, &asked))
+        } else {
+            let meta = pool.slots.all(v, slot.cpu_opt);
+            let line = |slot: u32| meta.get(slot as usize).copied().unwrap_or_default();
+            (meta, live.bounce.map(line))
+        };
+        for ((slot, known), (kind, min)) in live.bounce.iter_mut().zip(&mut known).zip(expected) {
+            if *slot == 0 || kind == 0 || !is(known, kind, min) {
+                (*slot, *known) = Default::default();
             }
         }
+        let exp = exp.filter(|_| live.bounce[5] != 0);
         if !frame.params.sun_clouds {
-            live.bounce[9] = 0;
+            (live.bounce[9], known[9]) = Default::default();
         }
         let ic = !live.bounce[..4].contains(&0);
         if split && !ic {
@@ -851,7 +900,7 @@ fn prepare(
                 && !meta.is_empty()
             {
                 sun[0] = records;
-                sun[1] = slot.upload_slots(device, meta, None)?;
+                sun[1] = slot.tell_slots(device, &mut pool.reach, meta, |n| !v.there(n as u32, 0), None)?;
                 words[43] = u32::from(hit.hit_record_count);
                 words[46] = meta.len() as u32;
             }
@@ -959,9 +1008,7 @@ fn prepare(
                     }
                 }
                 for (word, i) in [(32, 0), (33, 2), (34, 5), (40, 7), (41, 8), (42, 9)] {
-                    if let Some(m) = meta.get(live.bounce[i] as usize) {
-                        words[word] = m.raw_bias;
-                    }
+                    words[word] = known[i].raw_bias;
                 }
             } else {
                 let h = hit.ok_or("PT hit scene missing or stale")?;
@@ -1012,7 +1059,8 @@ fn prepare(
                 };
                 let mode = if probe { reuse::Mode::OFF } else { reuse::Mode::asked() };
                 bindless[0] = records.ok_or("PT hit records not resident")?;
-                bindless[1] = slot.upload_slots(device, meta, extra.map(|m| (material, m)))?;
+                let extra = extra.map(|m| (material, m));
+                bindless[1] = slot.tell_slots(device, &mut pool.reach, meta, |n| !v.there(n as u32, 0), extra)?;
                 bindless[3] = exp.map_or(constants, |e| e.1);
                 work = pool.history[viewport].prepare(device, frame, cb, slot, mode, split)?;
                 bindless[2] = slot.lights.as_ref().map_or(constants, |m| m.va);
@@ -1335,6 +1383,8 @@ pub(super) fn probe(
     Ok(())
 }
 
+#[cfg(test)]
+mod slots_tests;
 #[cfg(test)]
 mod tests {
     use super::*;

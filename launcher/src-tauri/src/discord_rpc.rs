@@ -38,7 +38,7 @@ const REMOTE_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_REMOTE_CONFIG_BYTES: u64 = 64 * 1024;
 const DEFAULT_APP_ID: &str = "1584837218353283114";
 const DEFAULT_LARGE_IMAGE: &str = "gta6";
-const DEFAULT_LARGE_TEXT: &str = "Grand Theft Auto VI";
+const DEFAULT_LARGE_TEXT: &str = "Tequila";
 
 const BUILD_APP_ID: Option<&str> = option_env!("TEQUILA_DISCORD_APP_ID");
 const BUILD_CONFIG_URL: Option<&str> = option_env!("TEQUILA_DISCORD_CONFIG_URL");
@@ -340,7 +340,7 @@ fn build_game_presence(snap: &GameSnapshot, show_activity: bool) -> PresencePayl
     let started_at = snap.started_at;
     if !show_activity || !snap.telemetry_available {
         return PresencePayload {
-            details: "Playing GTA 6".into(),
+            details: "Playing".into(),
             state: "In game".into(),
             started_at,
             pid,
@@ -350,8 +350,8 @@ fn build_game_presence(snap: &GameSnapshot, show_activity: bool) -> PresencePayl
     let loc = location_label(snap);
     let travel = snap.travel.label();
     let (details, state) = match snap.screen {
-        ScreenState::Frontend => ("Title screen".into(), "Grand Theft Auto VI".into()),
-        ScreenState::Loading => ("Loading…".into(), "Grand Theft Auto VI".into()),
+        ScreenState::Frontend => ("Title screen".into(), "Tequila".into()),
+        ScreenState::Loading => ("Loading…".into(), "Tequila".into()),
         ScreenState::Shop => (
             "Browsing a shop".into(),
             loc.unwrap_or_else(|| "Leonida".into()),
@@ -362,7 +362,7 @@ fn build_game_presence(snap: &GameSnapshot, show_activity: bool) -> PresencePayl
             } else {
                 "Paused".into()
             };
-            (details, loc.unwrap_or_else(|| "Grand Theft Auto VI".into()))
+            (details, loc.unwrap_or_else(|| "Tequila".into()))
         }
         ScreenState::MapOrMenu => {
             let details = if snap.on_mission {
@@ -378,7 +378,7 @@ fn build_game_presence(snap: &GameSnapshot, show_activity: bool) -> PresencePayl
             } else {
                 "Watching a cutscene".into()
             };
-            (details, loc.unwrap_or_else(|| "Grand Theft Auto VI".into()))
+            (details, loc.unwrap_or_else(|| "Tequila".into()))
         }
         ScreenState::InWorld => {
             if snap.on_mission {
@@ -1151,7 +1151,7 @@ mod tests {
         assert_eq!(in_mission.state, "Driving · Vice City");
 
         let hidden = build_game_presence(&mission, false);
-        assert_eq!(hidden.details, "Playing GTA 6");
+        assert_eq!(hidden.details, "Playing");
         assert_eq!(hidden.state, "In game");
     }
 
@@ -1201,14 +1201,14 @@ mod tests {
         assert_eq!(fallback.source, "built-in");
 
         let remote = parse_remote_config(
-            br#"{"clientId":"123456789012345678","largeImage":"custom_art","largeText":"GTA VI"}"#,
+            br#"{"clientId":"123456789012345678","largeImage":"custom_art","largeText":"Custom"}"#,
         )
         .unwrap();
         let from_server = resolve_app(&local, Some(&remote)).unwrap();
         assert_eq!(from_server.client_id, "123456789012345678");
         assert_eq!(from_server.source, "server");
         assert_eq!(from_server.large_image, "custom_art");
-        assert_eq!(from_server.large_text, "GTA VI");
+        assert_eq!(from_server.large_text, "Custom");
 
         local.client_id = "987654321098765432".into();
         let from_local = resolve_app(&local, Some(&remote)).unwrap();
@@ -1220,17 +1220,17 @@ mod tests {
 
     #[test]
     fn formats_discord_playtime_in_large_text() {
-        assert_eq!(compose_large_text("Grand Theft Auto VI", false, 0), "Grand Theft Auto VI");
-        assert_eq!(compose_large_text("Grand Theft Auto VI", false, 12 * 3600 + 30 * 60), "Grand Theft Auto VI");
+        assert_eq!(compose_large_text("Tequila", false, 0), "Tequila");
+        assert_eq!(compose_large_text("Tequila", false, 12 * 3600 + 30 * 60), "Tequila");
 
-        assert_eq!(compose_large_text("Grand Theft Auto VI", true, 0), "Grand Theft Auto VI");
-        assert_eq!(compose_large_text("Grand Theft Auto VI", true, 59), "Grand Theft Auto VI");
-        assert_eq!(compose_large_text("Grand Theft Auto VI", true, 60), "Grand Theft Auto VI · 1m played");
-        assert_eq!(compose_large_text("Grand Theft Auto VI", true, 45 * 60 + 40), "Grand Theft Auto VI · 45m played");
-        assert_eq!(compose_large_text("Grand Theft Auto VI", true, 3600), "Grand Theft Auto VI · 1h played");
+        assert_eq!(compose_large_text("Tequila", true, 0), "Tequila");
+        assert_eq!(compose_large_text("Tequila", true, 59), "Tequila");
+        assert_eq!(compose_large_text("Tequila", true, 60), "Tequila · 1m played");
+        assert_eq!(compose_large_text("Tequila", true, 45 * 60 + 40), "Tequila · 45m played");
+        assert_eq!(compose_large_text("Tequila", true, 3600), "Tequila · 1h played");
         assert_eq!(
-            compose_large_text("Grand Theft Auto VI", true, 12 * 3600 + 30 * 60),
-            "Grand Theft Auto VI · 12h 30m played"
+            compose_large_text("Tequila", true, 12 * 3600 + 30 * 60),
+            "Tequila · 12h 30m played"
         );
 
         let long_base = "A".repeat(130);
@@ -1247,13 +1247,13 @@ mod tests {
             started_at: 1_700_000_000,
             pid: 42,
         };
-        let shown_text = compose_large_text("Grand Theft Auto VI", true, 5 * 3600 + 15 * 60);
+        let shown_text = compose_large_text("Tequila", true, 5 * 3600 + 15 * 60);
         let shown_json = payload.to_activity_json("gta6", &shown_text);
-        assert_eq!(shown_json["assets"]["large_text"], "Grand Theft Auto VI · 5h 15m played");
+        assert_eq!(shown_json["assets"]["large_text"], "Tequila · 5h 15m played");
 
-        let hidden_text = compose_large_text("Grand Theft Auto VI", false, 5 * 3600 + 15 * 60);
+        let hidden_text = compose_large_text("Tequila", false, 5 * 3600 + 15 * 60);
         let hidden_json = payload.to_activity_json("gta6", &hidden_text);
-        assert_eq!(hidden_json["assets"]["large_text"], "Grand Theft Auto VI");
+        assert_eq!(hidden_json["assets"]["large_text"], "Tequila");
         assert!(!hidden_json["assets"]["large_text"].as_str().unwrap().contains("played"));
         assert_ne!(shown_text, hidden_text);
 

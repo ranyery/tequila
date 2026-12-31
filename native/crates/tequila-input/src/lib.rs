@@ -14,6 +14,7 @@ mod band;
 mod chord_gate;
 mod controls_ini;
 mod create_tap;
+mod ds4_audio;
 mod engine;
 mod feedback;
 mod feel;
@@ -45,6 +46,8 @@ mod program_tests;
 mod prompts;
 mod ps5_trigger;
 mod rumble;
+mod sbc;
+mod scopelook;
 mod script;
 mod sdl;
 mod stadia;
@@ -71,6 +74,7 @@ pub use haptics::{DUALSENSE_MOD, defer_to_mod as defer_haptics_to_mod, set_gain_
 pub use playstation::{TriggerRow, set_lightbar, set_trigger_strength};
 // The controller as GIN TONIC AMERICA / VODKA 0.9.2 play it, live from the menus.
 pub use frame::set_background_pads;
+pub use keys::keep_from_game;
 pub use hotkeys::{chord_buttons, chord_text, menu_chord, set_capturing_chord, set_menu_chord};
 pub use gin_feel::set_boost as set_haptics_boost;
 pub use ps5_trigger::set_trigger_boost;
@@ -204,6 +208,11 @@ pub fn last_pad_used() -> Option<bool> {
     }
 }
 
+/// Records keyboard or mouse activity handled directly by a panel.
+pub fn note_keyboard_mouse() {
+    pad::note_input(pad::LastInput::KeyboardMouse);
+}
+
 static HOST: OnceLock<Host> = OnceLock::new();
 
 fn controls_ready() -> bool {
@@ -275,6 +284,9 @@ pub unsafe fn install(base: usize, host: Host) -> Result<(), String> {
         if !truekeys() {
             mouselook::install_asked(base);
             linearlook::install(base, image.info().size_of_image as usize);
+            if mouselook::installed() {
+                scopelook::install(base, image.info().size_of_image as usize);
+            }
             vehicle::install(base);
             native_actions::install(base);
         }
@@ -298,6 +310,7 @@ pub fn window_message(window: isize, message: u32, wparam: usize, lparam: isize)
     survived(&ONCE, "a message of the window's was not understood", || {
         ways::window_message(message, wparam);
         keys::window_message(message, wparam, lparam);
+        frame::window_message(message, lparam);
         mnk::window_message(window as _, message, wparam, lparam)
     })?
 }
@@ -350,6 +363,12 @@ pub fn on_loading_screen() -> bool {
 pub fn paused() -> bool {
     // SAFETY: the program this library was installed in.
     HOST.get().is_some_and(|host| unsafe { mouselook::paused(host.image.base()) })
+}
+
+/// Whether the title's Photo Mode is currently active.
+pub fn photo_mode() -> bool {
+    // SAFETY: the host owns the verified retail image until the program exits.
+    HOST.get().is_some_and(|host| unsafe { mouselook::photo_mode(host.image.base()) })
 }
 
 /// Whether somebody presses something this very moment, whatever the frames do. (While they go on, [`untouched_for`] says it.)

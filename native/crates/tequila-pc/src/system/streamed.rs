@@ -431,6 +431,7 @@ struct Counts {
     over_budget: u64,
     no_room: u64,
     landed_late: u64,
+    impossible_repeats: u64,
     lock_us: u64,
     commits: u64,
     decommits: u64,
@@ -486,6 +487,37 @@ impl Pool {
             TOTAL_OVER_BUDGET.fetch_add(1, Relaxed);
         }
         yes
+    }
+
+    /// Logs callers once per process when a refusal cannot fit even though at least a third of the pool is free.
+    fn note_impossible(&mut self, promised: u64, chunks: usize, largest: u64) {
+        let (used, budget) = (self.figures.used.load(Relaxed), self.figures.budget.load(Relaxed));
+        let free = budget.saturating_sub(used);
+        if promised > budget || (promised > free && free >= budget / 3) {
+            static SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+            if !SAID.swap(true, Relaxed) {
+                let mut frames = [std::ptr::null_mut(); 8];
+                // SAFETY: local buffer of 8 pointers.
+                let n = unsafe { windows_sys::Win32::System::Diagnostics::Debug::RtlCaptureStackBackTrace(2, 8, frames.as_mut_ptr(), std::ptr::null_mut()) } as usize;
+                let base = super::base();
+                let callers = frames[..n]
+                    .iter()
+                    .map(|&p| {
+                        let addr = p as usize;
+                        if base != 0 && addr >= base && addr - base < 0x1000_0000 { format!("+{:#x}", addr - base) } else { format!("{addr:#x}") }
+                    })
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                tracing::warn!(
+                    "streamed memory: refused request of {} MiB ({chunks} chunks, largest {} MiB) with {} of {} MiB free (further repeats counted); callers: {callers}",
+                    promised >> 20,
+                    largest >> 20,
+                    free >> 20,
+                    budget >> 20
+                );
+            }
+            self.counts.impossible_repeats += 1;
+        }
     }
 
     fn charge(&self, pages: u32) {
@@ -618,6 +650,8 @@ impl Pool {
         let large = chunks.clone().map(|i| list.bytes(i)).filter(|&bytes| bytes >= LARGE);
         let mut promised = large.fold(0u64, |sum, bytes| sum.saturating_add(u64::from(pages_of(bytes)) * PAGE as u64));
         if !self.allowed(promised) {
+            let largest = chunks.clone().map(|i| list.bytes(i)).max().unwrap_or(0);
+            self.note_impossible(promised, chunks.len(), largest);
             return false;
         }
         // Each pending range needs the readers' places lock. Scan once per list, not once
@@ -1019,7 +1053,7 @@ pub(super) fn line() -> String {
         counts.no_room,
         counts.landed_late,
         counts.lock_us, counts.commits, counts.decommits,
-    )
+    ) + &if counts.impossible_repeats > 0 { format!("; {} impossible requests", counts.impossible_repeats) } else { String::new() }
 }
 
 /// # Safety

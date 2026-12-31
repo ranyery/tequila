@@ -59,7 +59,7 @@ fn read(field: usize, fallback: f32) -> f32 {
 }
 
 pub fn mapper() -> u32 {
-    read(0, 2.) as u32
+    read(0, 0.) as u32
 }
 pub fn gamut_target() -> u32 {
     read(12, 0.) as u32

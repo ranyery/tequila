@@ -9,8 +9,10 @@ use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap as Map, BTreeSet as Set};
 use std::io::{Read, Write};
 mod assets;
+mod extras;
 mod gc;
 mod history;
+mod rpf9;
 mod settings;
 pub(crate) use settings::{IniFile, read_settings};
 use super::ini;
@@ -27,6 +29,10 @@ struct Package {
     /// from the author's on the next update.
     #[serde(default)]
     defaults: Files,
+    /// Shared runtime DLLs deduplicated against another enabled mod, retained
+    /// so disabling or removing the provider hands them off cleanly.
+    #[serde(default, skip_serializing_if = "Map::is_empty")]
+    shared: Files,
 }
 #[derive(Default, Clone, Serialize, Deserialize)]
 #[serde(default)]
@@ -89,6 +95,8 @@ pub(crate) struct Overview {
     off_inside: Set<String>,
     /// The files of an enabled package that were deleted outside the manager.
     deleted: Map<String, Vec<String>>,
+    /// The files of an enabled package that were modified outside the manager.
+    modified: Map<String, Vec<String>>,
     /// The enabled packages with no mod file left.
     gone: Set<String>,
     /// Switched off by Play for that reason.
@@ -141,7 +149,7 @@ fn policy(rel: &str) -> Result<()> {
             s,
             "vicehook.dll" | "vise_core.dll" | "vicehook.ini" | "vise.ini" | "xinput1_4.dll"
         )
-        || ["mods/", "plugins/", "scripts/", "profiles/"]
+        || ["mods/", "plugins/", "scripts/", "profiles/", "packages/"]
             .iter()
             .any(|a| s.starts_with(a));
     ensure!(
@@ -276,6 +284,16 @@ fn filekey(s: &str) -> String {
 }
 fn entrypoint(rel: &str) -> bool {
     let s = rel.strip_prefix("native/").unwrap_or(rel);
+    if let Some(rest) = s.strip_prefix("packages/") {
+        let Some((_id, inner)) = rest.split_once('/') else {
+            return false;
+        };
+        return match inner.split_once('/') {
+            Some(("plugins", f)) => !f.contains('/') && install::has_extension(f, &["asi", "dll"]),
+            Some(("scripts", f)) => !f.contains('/') && install::has_extension(f, &["luau", "lua"]),
+            _ => false,
+        };
+    }
     let Some((folder, f)) = s.split_once('/') else {
         return false;
     };
@@ -537,7 +555,7 @@ fn heal(root: &Path, before_play: bool) -> Result<Vec<String>> {
             next.active = String::new();
         }
         install::check_writable(&root.join("mods"))?;
-        apply(root, &lib, &mut next, &Set::new())
+        apply(root, &lib, &mut next, &Set::new(), &mut notes)
             .with_context(|| format!("{title} is incomplete"))?;
         // Undo would bring back a package without its files.
         history::clear(root);
@@ -580,16 +598,79 @@ fn config_file(rel: &str) -> bool {
     install::has_extension(rel, install::SETTINGS)
 }
 /// `merged` are settings whose new content is to be written over the player's
-/// file, which every other settings file is safe from, and deleted files to put
-/// back. A file that was deleted by hand stops no change.
+/// file, which every other settings file is safe from, deleted files to put
+/// back, and files no one has that the player agreed to replace. A file that was deleted by hand stops no change.
 /// Returns the hashes of the files it changed, before and after.
+/// Keeps enabled non-manual packages owning a single copy of each identical
+/// shared runtime DLL: deduplicates overlaps into `shared`, and hands off any
+/// `shared` DLL whose provider is no longer enabled or installed.
+fn reconcile_shared(lib: &mut Library) {
+    let ids: Vec<String> = lib.packages.keys().cloned().collect();
+    let mut seen: Map<String, String> = Map::new();
+    for id in &ids {
+        let Some(p) = lib.packages.get_mut(id) else {
+            continue;
+        };
+        if !p.enabled || p.manual {
+            continue;
+        }
+        let mut to_share = Vec::new();
+        for (rel, h) in &p.files {
+            if !shared_runtime(install::file_part(rel)) {
+                continue;
+            }
+            let key = filekey(rel);
+            match seen.get(&key) {
+                Some(existing) if existing == h => to_share.push(rel.clone()),
+                None => {
+                    seen.insert(key, h.clone());
+                }
+                _ => {}
+            }
+        }
+        for rel in to_share {
+            if let Some(h) = p.files.remove(&rel) {
+                p.shared.insert(rel, h);
+            }
+        }
+    }
+
+    let mut covered: Set<String> = lib
+        .packages
+        .values()
+        .filter(|p| p.enabled && !p.manual)
+        .flat_map(|p| p.files.keys().map(|rel| filekey(rel)))
+        .collect();
+    for id in &ids {
+        let Some(p) = lib.packages.get_mut(id) else {
+            continue;
+        };
+        if !p.enabled || p.manual || p.shared.is_empty() {
+            continue;
+        }
+        let adopt: Vec<String> = p
+            .shared
+            .keys()
+            .filter(|rel| !covered.contains(&filekey(rel)))
+            .cloned()
+            .collect();
+        for rel in adopt {
+            if let Some(h) = p.shared.remove(&rel) {
+                covered.insert(filekey(&rel));
+                p.files.insert(rel, h);
+            }
+        }
+    }
+}
 fn apply(
     root: &Path,
     old: &Library,
     new: &mut Library,
     merged: &Set<String>,
+    notes: &mut Vec<String>,
 ) -> Result<(Files, Files)> {
-    assets::mirror(root, new)?;
+    assets::mirror(root, new, notes)?;
+    reconcile_shared(new);
     let mut before = placements(&old.packages)?;
     // Older launchers left root assets on disk when disabling a package.
     // Include those placements in the journal so disabling stays reversible.
@@ -611,6 +692,7 @@ fn apply(
         }
     }
     let after = placements(&new.packages)?;
+    let claimed = claimed(&installer::claims(root));
     let mut j = Journal {
         old: old.clone(),
         before: Files::new(),
@@ -643,12 +725,21 @@ fn apply(
         };
         if let Some((_, h)) = a {
             if !h.is_empty() && !actual.is_empty() && *h != actual && !config_file(rel) {
+                if b.is_none() {
+                    bail!(
+                        "{rel} changed outside Mod Manager. Accept the external changes on this mod first to disable or remove it without losing your file."
+                    )
+                }
                 bail!("{rel} changed outside Mod Manager. No files replaced.")
             }
             if actual.is_empty() && h.is_empty() {
                 bail!("Manual file missing: {rel}")
             }
-        } else if !actual.is_empty() && !b.is_some_and(|(_, h)| assets::copied_by_hand(rel, h, &actual)) {
+        } else if !actual.is_empty()
+            && !merge
+            // A file no one has, with the very content wanted, is taken over.
+            && !b.is_some_and(|(_, h)| *h == actual && !claimed.contains_key(key))
+        {
             bail!("Existing file {rel} belongs to another installation. Kept in place.")
         }
         let mut wanted = b.map(|(_, h)| h.clone()).unwrap_or_default();
@@ -706,9 +797,9 @@ fn builtins() -> Vec<Release> {
         (
             "vise",
             "VISE Runner",
-            "1.2.1",
-            "letilav0/VISE/releases/download/v1.2.1/VISE-Runner-Bundle-1.2.1-windows-x64.zip",
-            "b874dc72a866b4664751e998f58dc87a9cf3fdd95afe233f6984e1f7f20348aa",
+            "1.2.2",
+            "letilav0/VISE/releases/download/v1.2.2/VISE-Runner-Bundle-1.2.2-windows-x64.zip",
+            "06f92c6684e45f3eb51930889db33a2e8033fbecb0dd18bd5c2ab4086c249cdd",
         ),
         (
             "vicehook",
@@ -827,7 +918,12 @@ fn select_loader_variant(
     } else if present("ViceHook.dll") || present("mods/ViceHook.dll") {
         (1, "ViceHook", "mods")
     } else {
-        bail!("This package offers VISE and ViceHook versions. Install one loader first.")
+        // VISE is Tequila's own runner and brings ViceHook with it.
+        notes.push(
+            "Selected the VISE version because no loader is installed yet. Install VISE Runner to run it."
+                .into(),
+        );
+        (0, "VISE", "plugins")
     };
     items.retain_mut(|item| {
         let Some((parent, i, name)) = branch(&item.rel) else {
@@ -843,9 +939,9 @@ fn select_loader_variant(
         item.rel = format!("{parent}{dir}/{name}");
         true
     });
-    notes.push(format!(
-        "Selected the {host} version for this installation."
-    ));
+    if present("vise_core.dll") || host == "ViceHook" {
+        notes.push(format!("Selected the {host} version for this installation."));
+    }
     Ok(())
 }
 /// A folder that holds nothing the game loads.
@@ -857,12 +953,29 @@ fn left_out(dir: &str, kind: &str) -> bool {
             "disabled" | "docs" | "tools" | "licenses" | "examples" | "optional" | "__macosx"
         )
 }
+/// An optional part of a release.
+fn extra(dir: &str) -> bool {
+    dir.eq_ignore_ascii_case("optional") || dir.eq_ignore_ascii_case("examples")
+}
+/// Whether all the mod content of a release is in its optional parts.
+fn only_extras(items: &[install::Item], kind: &str) -> bool {
+    let mut found = items.iter().filter_map(|i| {
+        let mut dirs: Vec<_> = i.rel.split('/').collect();
+        let file = dirs.pop()?;
+        let usable = assets::content(file)
+            && !loader_dll(file)
+            && !install::is_clutter(&i.rel)
+            && !dirs.iter().any(|d| left_out(d, kind) && !extra(d));
+        usable.then(|| dirs.iter().any(|d| extra(d)))
+    });
+    found.next() == Some(true) && found.all(|inside| inside)
+}
 /// The `bin/` folder a release keeps its whole payload in, if it has one. What
 /// lies beside it is for the release's own installer, not for the game. `None`
 /// when a mod file or a game folder lies outside it too.
 fn payload_folder(items: &[install::Item], kind: &str) -> Option<String> {
     fn game_folder(dir: &str) -> bool {
-        matches!(dir, "mods" | "plugins" | "scripts" | "profiles")
+        matches!(dir, "mods" | "plugins" | "scripts" | "profiles" | "packages")
     }
     let keys: Vec<_> = items
         .iter()
@@ -893,6 +1006,9 @@ fn route(
     // None keeps a copy of each file in the library; a preview only reads them,
     // and gets to know where each comes from.
     mut preview: Option<&mut Map<String, PathBuf>>,
+    // The folder with the game's archives, which raw archive members are converted against.
+    game: Option<&Path>,
+    temps: &mut Vec<tempfile::TempDir>,
 ) -> Result<Package> {
     let kind = release.map(|r| r.id.as_str()).unwrap_or("");
     let vise = items
@@ -910,6 +1026,15 @@ fn route(
     let mut skipped = Vec::new();
     let mut beside = Vec::new();
     let payload = payload_folder(items, kind);
+    let extras = only_extras(items, kind);
+    if extras {
+        notes.push(
+            "This package only has files under optional or examples folders, so those were installed."
+                .into(),
+        );
+    }
+    let companions = extras::Companions::find(items, kind, extras)?;
+    let mut patches = extras::Patches::default();
     let mut shader_id = None;
     // Resolve matching settings even if the archive lists them before the ASI.
     // Key by relative stem so unrelated folders and classic mods stay separate.
@@ -924,6 +1049,26 @@ fn route(
             }
         }
     }
+    let vise_packages: Set<String> = items
+        .iter()
+        .filter_map(|item| {
+            let dirs: Vec<_> = item.rel.split('/').collect();
+            let last = dirs.last()?;
+            if !last.eq_ignore_ascii_case("vise.mod.json") || dirs.len() < 3 {
+                return None;
+            }
+            let parent = dirs[dirs.len() - 3];
+            parent.eq_ignore_ascii_case("packages").then(|| {
+                let mut key = dirs[..dirs.len() - 1]
+                    .iter()
+                    .map(|s| s.to_ascii_lowercase())
+                    .collect::<Vec<_>>()
+                    .join("/");
+                key.push('/');
+                key
+            })
+        })
+        .collect();
     let shallow = items
         .iter()
         .filter(|i| install::has_extension(&i.rel, &["dll", "asi", "luau", "lua"]))
@@ -938,7 +1083,7 @@ fn route(
         let dirs: Vec<_> = rel.split('/').collect();
         if install::is_clutter(rel)
             || install::is_document(file)
-            || dirs.iter().any(|s| left_out(s, kind))
+            || dirs.iter().any(|s| left_out(s, kind) && !(extras && extra(s)))
         {
             continue;
         }
@@ -969,17 +1114,27 @@ fn route(
             beside.push(file.to_owned());
             continue;
         }
+        if patches.take(item)? {
+            continue;
+        }
         let bin = install::has_extension(file, &["dll", "asi"]);
         if bin {
             if let Err(f) = pe::inspect(&item.from)? {
                 bail!("{file}: {}", f.code())
             }
         }
-        let idx = dirs.iter().position(|v| {
-            matches!(
-                v.to_ascii_lowercase().as_str(),
-                "mods" | "plugins" | "scripts" | "profiles"
-            )
+        let idx = dirs.iter().enumerate().position(|(i, v)| {
+            let lower = v.to_ascii_lowercase();
+            matches!(lower.as_str(), "mods" | "plugins" | "scripts" | "profiles")
+                || (lower == "packages" && i + 3 <= dirs.len() && {
+                    let mut key = dirs[..=i + 1]
+                        .iter()
+                        .map(|s| s.to_ascii_lowercase())
+                        .collect::<Vec<_>>()
+                        .join("/");
+                    key.push('/');
+                    vise_packages.contains(&key)
+                })
         });
         let short = rel.strip_prefix(&shallow).unwrap_or(rel);
         // Installation instructions beside the mod. Inside a folder of its own,
@@ -1020,6 +1175,8 @@ fn route(
                 continue;
             }
             format!("{folder}/{}", dirs[i + 1..].join("/"))
+        } else if let Some(dest) = companions.destination(rel).filter(|_| !bin) {
+            dest
         } else if k.ends_with(".luau") || k.ends_with(".lua") {
             format!("scripts/{short}")
         } else if bin {
@@ -1075,6 +1232,7 @@ fn route(
             || dest.starts_with("scripts/")
             || dest.starts_with("plugins/")
             || dest.starts_with("profiles/")
+            || dest.starts_with("packages/")
             || matches!(
                 k.as_str(),
                 "vise_core.dll" | "vicehook.dll" | "vise.ini" | "vicehook.ini" | "xinput1_4.dll"
@@ -1090,23 +1248,51 @@ fn route(
             data.push((target, &item.from));
         }
     }
-    entries.sort_by_key(|f| (!metadata(root, f).is_some(), !f.ends_with(".asi"), f.len()));
-    let (mut id, mut title) = if let Some(entry) = entries.first().copied().or(shader_id.as_deref())
-    {
+    patches.convert(game, temps)?;
+    entries.sort_by_key(|f| {
+        (
+            shared_runtime(f),
+            metadata(root, f).is_none(),
+            !f.ends_with(".asi"),
+            f.len(),
+        )
+    });
+    // A runtime DLL names the package only when the package is nothing but those.
+    let runtime_only = data
+        .iter()
+        .all(|(rel, _)| shared_runtime(install::file_part(rel)));
+    let entry = entries
+        .first()
+        .copied()
+        .filter(|f| !shared_runtime(f))
+        .or(shader_id.as_deref())
+        .or_else(|| entries.first().copied().filter(|_| runtime_only));
+    let (mut id, mut title) = if let Some(entry) = entry {
         identity(root, entry)
     } else {
         // A VISE asset pack needs no script or ASI. Only import its data files.
-        data.retain(|(rel, _)| assets::recognized(rel));
+        // One that brings runtime DLLs has scripts further down, and keeps all.
+        if entries.is_empty() {
+            data.retain(|(rel, _)| assets::recognized(rel));
+        }
         ensure!(
-            !data.is_empty(),
-            "{label} has no supported plugin, script, shader profile or VISE assets"
+            !data.is_empty() || !patches.staged.is_empty(),
+            "{label} has no supported plugin, script, shader profile or VISE assets{}",
+            patches.why_not()
         );
         let name = Path::new(label)
             .file_stem()
             .and_then(|s| s.to_str())
             .unwrap_or(label);
         let key = hex::encode(Sha256::digest(filekey(name).as_bytes()));
-        (format!("vise-assets-{}", &key[..16]), name.to_owned())
+        let prefix = if !entries.is_empty() {
+            "pack"
+        } else if data.is_empty() {
+            "patch"
+        } else {
+            "vise-assets"
+        };
+        (format!("{prefix}-{}", &key[..16]), name.to_owned())
     };
     if vise
         && entries
@@ -1120,6 +1306,13 @@ fn route(
         id = r.id.clone();
         title = r.name.clone();
     }
+    for (target, from) in patches.destinations(root, &id) {
+        policy(&target)?;
+        check(root, &target)?;
+        ensure!(names.insert(filekey(&target)), "Repeated path {target}");
+        data.push((target, from));
+    }
+    notes.extend(patches.note(items));
     if !skipped.is_empty() {
         notes.push(format!(
             "Skipped {} unsupported files: {}",
@@ -1161,6 +1354,7 @@ fn route(
         manual: false,
         files,
         defaults,
+        shared: Files::new(),
     })
 }
 /// Carries the settings of `prev` over to its update `p`. An `.ini` the update
@@ -1206,6 +1400,7 @@ fn stage(
     mut preview: Option<&mut Map<String, PathBuf>>,
     // Unpacked archives, which `preview` points into.
     temps: &mut Vec<tempfile::TempDir>,
+    game: Option<&Path>,
 ) -> Result<Vec<Package>> {
     ensure!(!sources.is_empty(), "Choose a package");
     let mut budget = install::LIMITS;
@@ -1245,6 +1440,8 @@ fn stage(
             release.or(verified.as_ref()),
             notes,
             preview.as_deref_mut(),
+            game,
+            temps,
         )?);
         temps.extend(tmp);
         // Releases by one author often leave the same files out, so say which
@@ -1264,6 +1461,8 @@ fn stage(
             release,
             notes,
             preview.as_deref_mut(),
+            game,
+            temps,
         )?);
     }
     let mut ids = Set::new();
@@ -1279,6 +1478,69 @@ fn loader_dll(rel: &str) -> bool {
         k.strip_prefix("native/").unwrap_or(&k),
         "vicehook.dll" | "vise_core.dll" | "xinput1_4.dll"
     )
+}
+/// A runtime library that unrelated mods bring along, so its name says nothing
+/// about which mod a package is.
+fn shared_runtime(file: &str) -> bool {
+    let k = file.to_ascii_lowercase();
+    let Some(stem) = k.strip_suffix(".dll") else {
+        return false;
+    };
+    matches!(stem, "ucrtbase" | "sqlite3" | "uikit" | "dxcompiler" | "dxil")
+        || [
+            "vcruntime140",
+            "msvcp140",
+            "python3",
+            "libcrypto-",
+            "libssl-",
+            "libffi-",
+            "zlib",
+            "zstd",
+            "sdl",
+            "openal",
+            "api-ms-win-",
+        ]
+        .iter()
+        .any(|a| stem.starts_with(a))
+}
+/// Leaves out of `p` its copies of shared runtime DLLs that an enabled mod of the
+/// library has at the same place, byte for byte. A package with nothing else
+/// stays whole.
+fn drop_shared(old: &Library, new: &Library, p: &mut Package, notes: &mut Vec<String>) {
+    let had = old.packages.get(&p.id);
+    let provided: Set<String> = p
+        .files
+        .iter()
+        .filter(|(rel, h)| {
+            shared_runtime(install::file_part(rel))
+                && !had.is_some_and(|x| x.files.keys().any(|n| install::same(n, rel)))
+                && new.packages.values().any(|o| {
+                    o.id != p.id
+                        && o.enabled
+                        && !o.manual
+                        && o.files
+                            .iter()
+                            .any(|(n, theirs)| install::same(n, rel) && theirs == *h)
+                })
+        })
+        .map(|(rel, _)| rel.clone())
+        .collect();
+    let others = p
+        .files
+        .keys()
+        .any(|r| !config_file(r) && !provided.contains(r));
+    if provided.is_empty() || !others {
+        return;
+    }
+    for rel in &provided {
+        if let Some(h) = p.files.remove(rel) {
+            p.shared.insert(rel.clone(), h);
+        }
+    }
+    notes.push(format!(
+        "Skipped {} shared runtime file(s) already provided by installed mods.",
+        provided.len()
+    ));
 }
 /// Leaves out of `p` its copies of loader DLLs that are there already: another
 /// package's, Marketplace's, or a file in the folder. A loader's own package,
@@ -1330,15 +1592,194 @@ fn drop_provided(
     for rel in provided {
         p.files.remove(&rel);
     }
+    if let Some(vise) = new.packages.get("vise") {
+        let vise_owned: Set<String> = vise.files.keys().map(|r| filekey(r)).collect();
+        let kept = |rel: &str| {
+            had.is_some_and(|h| h.files.keys().any(|n| install::same(n, rel)))
+                || !vise_owned.contains(&filekey(rel))
+        };
+        let vise_dup: Vec<String> = p
+            .files
+            .keys()
+            .filter(|r| !kept(r))
+            .cloned()
+            .collect();
+        if !vise_dup.is_empty() {
+            let had_entry = p.files.keys().any(|r| entrypoint(r));
+            let keeps_entry = p.files.keys().any(|r| entrypoint(r) && kept(r));
+            let keeps_other = p
+                .files
+                .keys()
+                .any(|r| !loader_dll(r) && !config_file(r) && kept(r));
+            if keeps_other && (!had_entry || keeps_entry) {
+                for rel in &vise_dup {
+                    p.files.remove(rel);
+                    p.defaults.remove(rel);
+                }
+                let n = vise_dup.len();
+                let mut note = if n == 1 {
+                    format!(
+                        "Skipped 1 bundled {} file because {} already provides it.",
+                        vise.title, vise.title
+                    )
+                } else {
+                    format!(
+                        "Skipped {n} bundled {} files because {} already provides them.",
+                        vise.title, vise.title
+                    )
+                };
+                if !vise.enabled {
+                    note += &format!(" Turn {} on to use them.", vise.title);
+                }
+                if !notes.contains(&note) {
+                    notes.push(note);
+                }
+            }
+        }
+    }
     Ok(())
 }
-/// Why `p` may not take its place among `new`.
+/// Files an installed mod of the library hands over to the one being installed.
+struct Taken {
+    /// The owner as it was.
+    owner: Package,
+    /// As the owner names them.
+    files: Vec<String>,
+}
+/// The other copy of a VISE asset, beside the launcher or beside Native.
+fn counterpart(rel: &str) -> Option<String> {
+    let bare = rel.strip_prefix("native/").unwrap_or(rel);
+    if !assets::recognized(bare) {
+        None
+    } else if bare.len() == rel.len() {
+        Some(format!("native/{rel}"))
+    } else {
+        Some(bare.into())
+    }
+}
+/// Takes the files `p` wants away from the mods that have them. Manual mods,
+/// Marketplace's files and the mods picked together with `p` keep theirs, for
+/// `admit` to refuse. Both copies of a VISE asset change hands together.
+fn take_over(
+    old: &Library,
+    new: &mut Library,
+    claimed: &Map<String, String>,
+    batch: &Set<String>,
+    p: &mut Package,
+) -> Vec<Taken> {
+    let wanted: Vec<(String, String)> = p
+        .files
+        .iter()
+        .flat_map(|(rel, h)| {
+            std::iter::once(rel.clone())
+                .chain(counterpart(rel))
+                .map(move |r| (r, h.clone()))
+        })
+        .filter(|(rel, _)| !claimed.contains_key(&filekey(rel)))
+        .collect();
+    let owners: Vec<String> = new
+        .packages
+        .iter()
+        .filter(|(id, o)| {
+            **id != p.id && !o.manual && !batch.contains(*id) && old.packages.contains_key(*id)
+        })
+        .map(|(id, _)| id.clone())
+        .collect();
+    let mut mine: Set<String> = p.files.keys().map(|r| filekey(r)).collect();
+    let mut all = Vec::new();
+    for id in owners {
+        let owner = new.packages[&id].clone();
+        let theirs: Map<String, &String> = owner.files.keys().map(|r| (filekey(r), r)).collect();
+        let mut files = Set::new();
+        for (rel, h) in &wanted {
+            if let Some(name) = theirs.get(&filekey(rel)) {
+                files.insert((*name).clone());
+                if mine.insert(filekey(rel)) {
+                    p.files.insert(rel.clone(), h.clone());
+                }
+            }
+        }
+        if files.is_empty() {
+            continue;
+        }
+        let files: Vec<_> = files.into_iter().collect();
+        drop_files(new, &id, &files);
+        all.push(Taken { owner, files });
+    }
+    all
+}
+/// Removes `files` from the package `id`. One with nothing left goes to the
+/// older copies, as a removed one does.
+fn drop_files(lib: &mut Library, id: &str, files: &[String]) {
+    let Some(mut p) = lib.packages.remove(id) else {
+        return;
+    };
+    let was = p.clone();
+    let gone: Set<String> = files.iter().map(|r| filekey(r)).collect();
+    p.files.retain(|rel, _| !gone.contains(&filekey(rel)));
+    p.defaults.retain(|rel, _| !gone.contains(&filekey(rel)));
+    if p.files.is_empty() {
+        lib.broken.remove(id);
+        lib.previous.insert(id.into(), was);
+    } else {
+        lib.packages.insert(id.into(), p);
+    }
+}
+/// Whether the player changed the settings file `rel` of `owner`. Such a file
+/// keeps its content when another mod takes it over.
+fn edited(root: &Path, owner: &Package, rel: &str) -> Result<bool> {
+    let path = check(root, rel)?;
+    if !config_file(rel) || !path.is_file() {
+        return Ok(false);
+    }
+    let shipped = owner.defaults.get(rel).or_else(|| owner.files.get(rel));
+    Ok(shipped != Some(&digest(&path)?))
+}
+/// The files `p` would place where a file that no one has is already: those with
+/// the same content, and those with another.
+fn untracked(
+    root: &Path,
+    old: &Library,
+    new: &Library,
+    claimed: &Map<String, String>,
+    taken: &Set<String>,
+    p: &Package,
+) -> Result<(Vec<String>, Vec<String>)> {
+    let had = |o: &Package, rel: &str| o.files.keys().any(|n| install::same(n, rel));
+    let (mut same, mut other) = (Vec::new(), Vec::new());
+    for (key, (rel, h)) in placements(&Map::from([(p.id.clone(), p.clone())]))? {
+        if claimed.contains_key(&key)
+            || taken.contains(&key)
+            || old.packages.get(&p.id).is_some_and(|x| had(x, &rel))
+            || new.packages.values().any(|o| o.id != p.id && had(o, &rel))
+        {
+            continue;
+        }
+        let path = check(root, &rel)?;
+        if !path.is_file() {
+            continue;
+        }
+        if digest(&path)? == h {
+            same.push(rel);
+        } else {
+            other.push(rel);
+        }
+    }
+    Ok((same, other))
+}
+fn adopted_note(n: usize, title: &str) -> String {
+    format!("{n} file(s) already in the folder match and become part of {title}.")
+}
+/// Why `p` may not take its place among `new`. `taken` are the files it was
+/// given by other mods. With `replace`, files that no one has may be replaced.
 fn admit(
     root: &Path,
     old: &Library,
     new: &Library,
     claimed: &Map<String, String>,
+    taken: &Set<String>,
     p: &Package,
+    replace: bool,
 ) -> Result<()> {
     if let Some(prev) = old.packages.get(&p.id) {
         let way = if prev.enabled {
@@ -1375,7 +1816,7 @@ fn admit(
         })
         .collect();
     ensure!(owned.is_empty(), "{}", owned.join("; "));
-    for rel in p.files.keys() {
+    for (rel, h) in &p.files {
         if let Some(title) = claimed.get(&filekey(rel)) {
             let had = old.packages.get(&p.id);
             ensure!(
@@ -1383,8 +1824,14 @@ fn admit(
                 "{rel} belongs to {title} from Marketplace. Remove it there first."
             );
         }
-        if old.packages.get(&p.id).is_none() && check(root, rel)?.exists() {
-            bail!("Existing {rel} was left untouched. Resolve the duplicate first.")
+        if old.packages.get(&p.id).is_none() && !taken.contains(&filekey(rel)) {
+            let path = check(root, rel)?;
+            if path.exists() {
+                ensure!(
+                    path.is_file() && (replace || digest(&path)? == *h),
+                    "Existing {rel} was left untouched. Resolve the duplicate first."
+                );
+            }
         }
     }
     Ok(())
@@ -1395,13 +1842,40 @@ pub(crate) fn add(
     overwrite: bool,
     release: Option<&Release>,
 ) -> Result<install::Outcome> {
+    add_for(root, sources, overwrite, release, None)
+}
+
+/// [`add`] with the folder of the game the package is for.
+pub(crate) fn add_for(
+    root: &Path,
+    sources: &[PathBuf],
+    overwrite: bool,
+    release: Option<&Release>,
+    game: Option<&Path>,
+) -> Result<install::Outcome> {
+    add_with_replace(root, sources, overwrite, release, false, game)
+}
+
+/// [`add_for`], where with `replace_owned` the player agreed that files of other
+/// installed mods are replaced and become the new one's.
+pub(crate) fn add_with_replace(
+    root: &Path,
+    sources: &[PathBuf],
+    overwrite: bool,
+    release: Option<&Release>,
+    replace_owned: bool,
+    game: Option<&Path>,
+) -> Result<install::Outcome> {
     let old = current(root)?;
     let mut new = old.clone();
     let mut out = install::Outcome::default();
-    let batch = stage(root, sources, release, &mut out.notes, None, &mut Vec::new())?;
+    let temps = &mut Vec::new();
+    let batch = stage(root, sources, release, &mut out.notes, None, temps, game)?;
     let claimed = claimed(&installer::claims(root));
     let mut merged = Set::new();
+    let ids: Set<String> = batch.iter().map(|p| p.id.clone()).collect();
     for mut p in batch {
+        assets::mirror_incoming(root, &new, &mut p)?;
         if let Some(prev) = old.packages.get(&p.id) {
             if !prev.manual && !overwrite {
                 out.conflicts.push(p.title.clone());
@@ -1417,7 +1891,45 @@ pub(crate) fn add(
             new.previous.remove(&p.id);
         }
         drop_provided(root, &old, &new, &claimed, &mut p, &mut out.notes)?;
-        admit(root, &old, &new, &claimed, &p)?;
+        drop_shared(&old, &new, &mut p, &mut out.notes);
+        let mut taken = Set::new();
+        if replace_owned {
+            for t in take_over(&old, &mut new, &claimed, &ids, &mut p) {
+                let title = &t.owner.title;
+                let n = t.files.len();
+                let s = if n == 1 { "" } else { "s" };
+                out.notes
+                    .push(format!("Replaced {n} file{s} previously owned by {title}."));
+                if !new.packages.contains_key(&t.owner.id) {
+                    out.notes.push(format!(
+                        "{title} has no files left, so it was removed. Undo brings it back."
+                    ));
+                }
+                for rel in &t.files {
+                    taken.insert(filekey(rel));
+                    if !config_file(rel) {
+                        continue;
+                    }
+                    if edited(root, &t.owner, rel)? {
+                        out.notes.push(format!("Kept your changed {rel}."));
+                    } else {
+                        merged.insert(filekey(rel));
+                    }
+                }
+            }
+        }
+        admit(root, &old, &new, &claimed, &taken, &p, replace_owned)?;
+        let (same, other) = untracked(root, &old, &new, &claimed, &taken, &p)?;
+        if !same.is_empty() {
+            out.notes.push(adopted_note(same.len(), &p.title));
+        }
+        if replace_owned && !other.is_empty() {
+            out.notes.push(format!(
+                "Replaced {} file(s) that were already in the folder. Undo brings them back.",
+                other.len()
+            ));
+            merged.extend(other.iter().map(|r| filekey(r)));
+        }
         // Installing again also puts back what was deleted.
         merged.extend(deleted(root, &p).iter().map(|r| filekey(r)));
         new.broken.remove(&p.id);
@@ -1426,7 +1938,7 @@ pub(crate) fn add(
         new.packages.insert(p.id.clone(), p);
     }
     if out.conflicts.is_empty() {
-        let changed = apply(root, &old, &mut new, &merged)?;
+        let changed = apply(root, &old, &mut new, &merged, &mut out.notes)?;
         history::record(root, out.installed.join(", "), &old, &new, changed);
         gc::collect(root);
     } else {
@@ -1444,6 +1956,8 @@ pub(crate) struct Preview {
     /// Why the install would be refused.
     blockers: Vec<String>,
     notes: Vec<String>,
+    /// Files of other installed mods that would be replaced, if the player agrees.
+    overlaps: Vec<String>,
 }
 #[derive(Debug, Serialize)]
 struct PreviewPackage {
@@ -1458,6 +1972,10 @@ struct PreviewPackage {
     missing: Vec<String>,
 }
 pub(crate) fn preview(root: &Path, sources: &[PathBuf]) -> Result<Preview> {
+    preview_for(root, sources, None)
+}
+
+pub(crate) fn preview_for(root: &Path, sources: &[PathBuf], game: Option<&Path>) -> Result<Preview> {
     let old = current(root)?;
     let mut out = Preview::default();
     let mut from = Map::new();
@@ -1469,6 +1987,7 @@ pub(crate) fn preview(root: &Path, sources: &[PathBuf]) -> Result<Preview> {
         &mut out.notes,
         Some(&mut from),
         &mut temps,
+        game,
     )?;
     let claimed = claimed(&installer::claims(root));
     let claims = installer::claims(root);
@@ -1476,13 +1995,74 @@ pub(crate) fn preview(root: &Path, sources: &[PathBuf]) -> Result<Preview> {
     let mut incoming = Map::new();
     let mut outgoing = Vec::new();
     let several = batch.len() > 1;
+    let ids: Set<String> = batch.iter().map(|p| p.id.clone()).collect();
     for mut p in batch {
         let prev = old.packages.get(&p.id);
         if let Some(prev) = prev {
             p.enabled = prev.enabled;
         }
+        assets::mirror_incoming(root, &new, &mut p)?;
         drop_provided(root, &old, &new, &claimed, &mut p, &mut out.notes)?;
-        let refused = admit(root, &old, &new, &claimed, &p).err();
+        drop_shared(&old, &new, &mut p, &mut out.notes);
+        let taken = take_over(&old, &mut new, &claimed, &ids, &mut p);
+        let mut owners = Map::new();
+        // Their places on disk, which `p` gets.
+        let mut handed = Map::new();
+        for t in &taken {
+            let title = &t.owner.title;
+            let first = &t.files[0];
+            let line = match t.files.len() {
+                1 => format!("{first} will replace a file from {title}"),
+                n => format!("{first} and {} more will replace files from {title}", n - 1),
+            };
+            out.overlaps.push(if several {
+                format!("{}: {line}", p.title)
+            } else {
+                line
+            });
+            if !new.packages.contains_key(&t.owner.id) {
+                out.notes.push(format!(
+                    "{title} will be removed, because all of its files are replaced."
+                ));
+            }
+            let placed = placements(&Map::from([(t.owner.id.clone(), t.owner.clone())]))?;
+            for rel in &t.files {
+                let key = filekey(rel);
+                owners.insert(key.clone(), &t.owner);
+                if let Some(at) = placed.get(&key) {
+                    handed.insert(key, at.clone());
+                } else if !t.owner.enabled && assets::recognized(rel) {
+                    // Left on disk by older launchers, as `apply` allows for.
+                    let h = &t.owner.files[rel];
+                    let path = check(root, rel)?;
+                    if path.is_file() && digest(&path)? == *h {
+                        handed.insert(key, (rel.clone(), h.clone()));
+                    }
+                }
+            }
+        }
+        let keys_taken: Set<String> = owners.keys().cloned().collect();
+        let refused = admit(root, &old, &new, &claimed, &keys_taken, &p, true).err();
+        let (same, other) = untracked(root, &old, &new, &claimed, &keys_taken, &p)?;
+        if !same.is_empty() {
+            out.notes.push(adopted_note(same.len(), &p.title));
+        }
+        if refused.is_none() && !other.is_empty() {
+            let line = match other.len() {
+                1 => format!("{} will replace a file already in the folder", other[0]),
+                n => format!(
+                    "{} and {} more will replace files already in the folder",
+                    other[0],
+                    n - 1
+                ),
+            };
+            out.overlaps.push(if several {
+                format!("{}: {line}", p.title)
+            } else {
+                line
+            });
+        }
+        let replaceable: Set<String> = other.iter().map(|r| filekey(r)).collect();
         let prev = prev.filter(|prev| !prev.manual);
         let mut files = Vec::new();
         for (rel, h) in &p.files {
@@ -1500,6 +2080,15 @@ pub(crate) fn preview(root: &Path, sources: &[PathBuf]) -> Result<Preview> {
             });
             let action = match &actual {
                 None => "add",
+                // Listed as replaced even when the bytes match: it changes owner.
+                Some(_) if owners.contains_key(&filekey(rel)) => {
+                    if edited(root, owners[&filekey(rel)], rel)? {
+                        out.notes.push(format!("Your changed {rel} will be kept."));
+                        "keep"
+                    } else {
+                        "replace"
+                    }
+                }
                 Some(a) if a == h => "same",
                 Some(_) if had.is_some() && config_file(rel) => {
                     if install::has_extension(rel, &["ini"]) {
@@ -1511,13 +2100,20 @@ pub(crate) fn preview(root: &Path, sources: &[PathBuf]) -> Result<Preview> {
                 Some(_) => "replace",
             };
             files.push((rel.clone(), action));
-            if !matches!(action, "same" | "merge" | "keep") {
-                incoming.insert(rel.clone(), from[rel].clone());
+            if !matches!(action, "same" | "merge" | "keep") && actual.as_ref() != Some(h) {
+                // (A copy added by `take_over` comes from the same file.)
+                if let Some(source) = from
+                    .get(rel)
+                    .or_else(|| counterpart(rel).and_then(|other| from.get(&other)))
+                {
+                    incoming.insert(rel.clone(), source.clone());
+                }
             }
         }
         // What `apply` would refuse.
         let placed = |p: &Package| placements(&Map::from([(p.id.clone(), p.clone())]));
-        let before = prev.map(placed).transpose()?.unwrap_or_default();
+        let mut before = prev.map(placed).transpose()?.unwrap_or_default();
+        before.extend(handed);
         let after = placed(&p)?;
         // (A disabled package's mods are not placed, so nothing loads them.)
         incoming.retain(|rel, _| !p.files.contains_key(rel) || after.contains_key(&filekey(rel)));
@@ -1547,7 +2143,8 @@ pub(crate) fn preview(root: &Path, sources: &[PathBuf]) -> Result<Preview> {
                     "{rel} changed outside Mod Manager. No files replaced."
                 )),
                 None if !actual.is_empty()
-                    && !b.is_some_and(|(_, h)| assets::copied_by_hand(rel, h, &actual)) =>
+                    && !replaceable.contains(key)
+                    && !b.is_some_and(|(_, h)| *h == actual && !claimed.contains_key(key)) =>
                 {
                     out.blockers.push(format!(
                         "Existing file {rel} belongs to another installation. Kept in place."
@@ -1776,7 +2373,8 @@ fn needs(
     }
     for path in p.files.keys() {
         let name = install::file_part(path).to_ascii_lowercase();
-        if path.starts_with("plugins/")
+        if (path.starts_with("plugins/")
+            || (path.starts_with("packages/") && path.contains("/plugins/")))
             && name.ends_with(".asi")
             && !present.contains("vise_core.dll")
             && p.enabled
@@ -1870,6 +2468,23 @@ fn describe(dir: &Path) -> Result<Overview> {
             if !lost.is_empty() {
                 v.deleted.insert(p.id.clone(), lost);
             }
+            if !p.manual {
+                let mut changed = Vec::new();
+                for (rel, h) in &p.files {
+                    if config_file(rel) || h.is_empty() {
+                        continue;
+                    }
+                    let Ok(path) = check(root, rel) else {
+                        continue;
+                    };
+                    if path.is_file() && digest(&path).is_ok_and(|d| d != *h) {
+                        changed.push(rel.clone());
+                    }
+                }
+                if !changed.is_empty() {
+                    v.modified.insert(p.id.clone(), changed);
+                }
+            }
         }
         // (Settings that cannot be read only lose the button.)
         if !p.manual
@@ -1893,6 +2508,7 @@ fn describe(dir: &Path) -> Result<Overview> {
         p.files
             .retain(|rel, _| entrypoint(rel) || !rel.contains('/'));
         p.defaults.clear();
+        p.shared.clear();
         for h in p.files.values_mut() {
             h.clear()
         }
@@ -2059,6 +2675,43 @@ pub(crate) fn action(root: &Path, op: &str, id: &str, value: &str) -> Result<Vec
             next.packages.get(id).is_some_and(|p| p.enabled && !p.manual),
             "Not installed"
         ),
+        "sync" => {
+            let p = next
+                .packages
+                .get_mut(id)
+                .filter(|p| p.enabled && !p.manual)
+                .context("Not installed")?;
+            let mut synced = 0usize;
+            for (rel, h) in &mut p.files {
+                if config_file(rel) || h.is_empty() {
+                    continue;
+                }
+                let path = check(root, rel)?;
+                if path.is_file() {
+                    let actual = digest(&path)?;
+                    if actual != *h {
+                        *h = remember(root, &path)?;
+                        synced += 1;
+                    }
+                }
+            }
+            if synced > 0 {
+                let title = p.title.clone();
+                save(root, STATE, &next)?;
+                history::record(
+                    root,
+                    format!("Accept changes: {title}"),
+                    &old,
+                    &next,
+                    (Files::new(), Files::new()),
+                );
+                gc::collect(root);
+                notes.push(format!(
+                    "Accepted external changes for {title} ({synced} file(s))."
+                ));
+            }
+            return Ok(notes);
+        }
         "undo" => return Ok(vec![format!("Undone: {}", history::undo(root)?)]),
         "ignore" => {
             // Only the list of dismissed warnings changes, so no file is looked at.
@@ -2132,10 +2785,36 @@ pub(crate) fn action(root: &Path, op: &str, id: &str, value: &str) -> Result<Vec
                     p.enabled = false
                 }
             }
-            for (id, p) in good {
+            for (id, p) in &good {
                 if !p.manual {
-                    next.packages.entry(id).or_insert(p);
+                    next.packages.entry(id.clone()).or_insert_with(|| p.clone());
                 }
+            }
+            // A mod installed since may have taken files of a restored one,
+            // which gets them back.
+            let restored: Set<String> = good
+                .keys()
+                .filter_map(|id| next.packages.get(id))
+                .filter(|p| !p.manual)
+                .flat_map(|p| p.files.keys().map(|r| filekey(r)))
+                .collect();
+            let since: Vec<_> = next
+                .packages
+                .values()
+                .filter(|p| !p.manual && !good.contains_key(&p.id))
+                .map(|p| {
+                    let files: Vec<String> = p
+                        .files
+                        .keys()
+                        .filter(|r| restored.contains(&filekey(r)))
+                        .cloned()
+                        .collect();
+                    (p.id.clone(), files)
+                })
+                .filter(|(_, files)| !files.is_empty())
+                .collect();
+            for (id, files) in since {
+                drop_files(&mut next, &id, &files);
             }
             next.active = old.good_mode.clone();
             next.safe = false;
@@ -2175,7 +2854,7 @@ pub(crate) fn action(root: &Path, op: &str, id: &str, value: &str) -> Result<Vec
             next.broken.remove(&p.id);
         }
     }
-    let changed = apply(root, &old, &mut next, &merged)?;
+    let changed = apply(root, &old, &mut next, &merged, &mut notes)?;
     let title = match op {
         "safe" => "Safe mode".to_owned(),
         "good" => "Last good session".to_owned(),
@@ -2212,9 +2891,11 @@ pub(crate) fn prepare(cmd: &mut std::process::Command, root: &Path) -> Result<()
     // Backfill managed packages installed before Native asset support, or
     // before VISE itself. Never change the library from the read-only overview.
     let mut next = l.clone();
-    if assets::mirror(root, &mut next)? {
+    // (Play has nowhere to show the notes about places that are taken.)
+    let mut notes = Vec::new();
+    if assets::mirror(root, &mut next, &mut notes)? {
         install::check_writable(&root.join("mods"))?;
-        apply(root, &l, &mut next, &Set::new())?;
+        apply(root, &l, &mut next, &Set::new(), &mut notes)?;
         history::clear(root);
     }
     Ok(())
@@ -2572,12 +3253,16 @@ mod tests {
             fs::create_dir_all(package.join(name))?;
             fs::write(package.join(name).join("Demo.asi"), pe::sample::dll(&[]))?;
         }
-        assert!(
-            add(root, &[package.clone()], false, None)
-                .unwrap_err()
-                .to_string()
-                .contains("Install one loader")
+        let shown = preview(root, std::slice::from_ref(&package))?;
+        assert!(shown.blockers.is_empty(), "{:?}", shown.blockers);
+        assert_eq!(
+            shown.packages[0].files,
+            [("plugins/Demo.asi".to_owned(), "add")]
         );
+        assert!(shown
+            .notes
+            .iter()
+            .any(|n| n.starts_with("Selected the VISE version because no loader")));
         assert!(!root.join(STATE).exists());
         fs::write(root.join("vise_core.dll"), b"")?;
         fs::rename(package.join("ViceHook"), package.join("Separate"))?;
@@ -2738,8 +3423,14 @@ mod tests {
         let other = tempfile::tempdir()?;
         fs::create_dir_all(other.path().join("plugins"))?;
         fs::write(other.path().join("plugins/sample.ini"), "theirs")?;
-        let blocked = preview(other.path(), &[sample(root, "v3")])?;
-        assert!(blocked.blockers[0].contains("left untouched"));
+        let shown = preview(other.path(), &[sample(root, "v3")])?;
+        assert!(shown.blockers.is_empty(), "{:?}", shown.blockers);
+        assert_eq!(
+            shown.overlaps,
+            ["plugins/sample.ini will replace a file already in the folder"]
+        );
+        let error = add(other.path(), &[sample(root, "v3")], false, None).unwrap_err();
+        assert!(error.to_string().contains("left untouched"), "{error}");
         Ok(())
     }
     #[test]
@@ -2872,6 +3563,29 @@ mod tests {
         assert!(root.join(PLUGIN).is_file());
         assert_eq!(fs::read_to_string(root.join(SCRIPT))?, "edited by hand");
         play(root)?;
+        Ok(())
+    }
+
+    #[test]
+    fn externally_modified_files_are_reported_and_can_be_accepted() -> Result<()> {
+        let t = tempfile::tempdir()?;
+        let root = t.path();
+        let id = installed(root)?;
+        fs::write(root.join(SCRIPT), "edited by user")?;
+        let view = describe(&root.join("mods"))?;
+        assert_eq!(view.modified.get(&id), Some(&vec![SCRIPT.to_owned()]));
+        let err = action(root, "toggle", &id, "").unwrap_err().to_string();
+        assert!(err.contains("Accept the external changes"), "{err}");
+
+        let notes = action(root, "sync", &id, "")?;
+        assert!(notes.iter().any(|n| n.contains("Accepted external changes")), "{notes:?}");
+        assert!(describe(&root.join("mods"))?.modified.is_empty());
+
+        // Now disabling succeeds and re-enabling restores the user's archived edit.
+        action(root, "toggle", &id, "")?;
+        assert!(!root.join(SCRIPT).exists());
+        action(root, "toggle", &id, "")?;
+        assert_eq!(fs::read_to_string(root.join(SCRIPT))?, "edited by user");
         Ok(())
     }
 
@@ -3172,10 +3886,78 @@ mod tests {
             let more = if rel == "ViceHook.dll" { " and 1 more are" } else { " is" };
             let wanted = format!("{rel}{more} already owned by {}", owner.title);
             let shown = preview(root, std::slice::from_ref(&source))?;
-            assert_eq!(shown.blockers, std::slice::from_ref(&wanted));
+            assert!(shown.blockers.is_empty(), "{:?}", shown.blockers);
+            assert_eq!(shown.overlaps.len(), 1);
             let error = add(root, &[source], false, None).unwrap_err();
             assert_eq!(error.to_string(), wanted);
         }
+        Ok(())
+    }
+
+    #[test]
+    fn mods_bringing_the_same_runtime_keep_their_own_identity() -> Result<()> {
+        let t = tempfile::tempdir()?;
+        let root = t.path();
+        let input = root.join("in");
+        let dll = pe::sample::dll(&["KERNEL32.dll"]);
+        let shared = ["mods/python312.dll", "mods/UiKit.dll"];
+        for name in ["Alpha", "Beta"] {
+            let own = format!("mods/{name}LongName.dll");
+            let source = folder(&input, name, &[&own, shared[0], shared[1]], &dll)?;
+            let shown = preview(root, std::slice::from_ref(&source))?;
+            assert!(shown.blockers.is_empty(), "{:?}", shown.blockers);
+            add(root, &[source], false, None)?;
+        }
+        let lib = read(root)?;
+        assert_eq!(
+            lib.packages.keys().collect::<Vec<_>>(),
+            ["alphalongname.dll", "betalongname.dll"]
+        );
+        assert_eq!(lib.packages["betalongname.dll"].files.len(), 1);
+        assert_eq!(lib.packages["alphalongname.dll"].files.len(), 3);
+        // Another build of the runtime is still a conflict.
+        let other = folder(&input, "c", &["mods/c.dll", shared[0]], &pe::sample::dll(&[]))?;
+        assert!(add(root, &[other], false, None).is_err());
+        // Nothing but provided files: refused as before, not silently emptied.
+        let only = folder(&input, "only", &[shared[0]], &dll)?;
+        assert!(add(root, &[only], false, None).is_err());
+        // Disabling Alpha hands the shared runtimes to still-enabled Beta.
+        action(root, "toggle", "alphalongname.dll", "")?;
+        let lib = read(root)?;
+        assert!(lib.packages["betalongname.dll"].files.contains_key(shared[0]));
+        assert!(lib.packages["betalongname.dll"].files.contains_key(shared[1]));
+        // Once Beta is disabled too, a disabled owner provides nothing.
+        action(root, "toggle", "betalongname.dll", "")?;
+        let third = folder(&input, "d", &["mods/d.dll", shared[0]], &dll)?;
+        assert!(add(root, &[third], false, None).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn optional_folders_are_used_only_when_there_is_nothing_else() -> Result<()> {
+        let t = tempfile::tempdir()?;
+        let root = t.path();
+        let input = root.join("in");
+        let only = folder(
+            &input,
+            "only",
+            &["optional/scripts/a.luau", "docs/b.luau", "info.json"],
+            b"x",
+        )?;
+        let shown = preview(root, &[only])?;
+        let files: Vec<_> = shown.packages[0].files.iter().map(|f| f.0.as_str()).collect();
+        assert!(files.contains(&"scripts/a.luau"), "{files:?}");
+        assert!(!files.iter().any(|f| f.ends_with("b.luau")));
+        assert!(shown.notes.iter().any(|n| n.contains("optional or examples")));
+
+        let normal = folder(
+            &input,
+            "normal",
+            &["scripts/main.luau", "optional/extra.luau", "examples/demo.luau"],
+            b"x",
+        )?;
+        let shown = preview(root, &[normal])?;
+        assert_eq!(shown.packages[0].files.len(), 1);
         Ok(())
     }
     /// A release as its authors pack it: the payload in `bin/`, and beside it
@@ -3314,11 +4096,302 @@ mod tests {
         add(root, &[folder(&input, "first", &files, b"x")?], false, None)?;
         files[0] = "scripts/second.luau";
         let second = folder(&input, "second", &files, b"x")?;
-        let shown = preview(root, &[second])?;
+        let shown = preview(root, std::slice::from_ref(&second))?;
+        assert!(shown.blockers.is_empty(), "{:?}", shown.blockers);
         assert_eq!(
-            shown.blockers,
-            ["mods/t/1.dgtex and 2 more are already owned by first.luau"]
+            shown.overlaps,
+            ["mods/t/1.dgtex and 2 more will replace files from first.luau"]
         );
+        assert_eq!(
+            add(root, &[second], false, None).unwrap_err().to_string(),
+            "mods/t/1.dgtex and 2 more are already owned by first.luau"
+        );
+        Ok(())
+    }
+
+    fn replace(root: &Path, source: &Path) -> Result<install::Outcome> {
+        add_with_replace(root, &[source.to_owned()], true, None, true, None)
+    }
+
+    #[test]
+    fn replacing_owned_files_moves_them_and_undo_gives_them_back() -> Result<()> {
+        let t = tempfile::tempdir()?;
+        let root = t.path();
+        let input = root.join("in");
+        let files = ["scripts/first.luau", "mods/t/1.panim", "mods/t/2.panim"];
+        add(root, &[folder(&input, "first", &files, b"old")?], false, None)?;
+        let second = folder(
+            &input,
+            "second",
+            &["scripts/second.luau", "mods/t/1.panim"],
+            b"new",
+        )?;
+        let shown = preview(root, std::slice::from_ref(&second))?;
+        assert!(shown.blockers.is_empty(), "{:?}", shown.blockers);
+        assert_eq!(
+            shown.overlaps,
+            ["mods/t/1.panim will replace a file from first.luau"]
+        );
+        assert!(shown.packages[0]
+            .files
+            .contains(&("mods/t/1.panim".into(), "replace")));
+        assert_eq!(fs::read(root.join("mods/t/1.panim"))?, b"old");
+
+        let out = replace(root, &second)?;
+        assert!(out
+            .notes
+            .contains(&"Replaced 1 file previously owned by first.luau.".to_owned()));
+        let lib = read(root)?;
+        assert!(!lib.packages["first.luau"].files.contains_key("mods/t/1.panim"));
+        assert!(lib.packages["first.luau"].files.contains_key("mods/t/2.panim"));
+        assert!(lib.packages["second.luau"].files.contains_key("mods/t/1.panim"));
+        assert_eq!(fs::read(root.join("mods/t/1.panim"))?, b"new");
+        assert_eq!(fs::read(root.join("mods/t/2.panim"))?, b"old");
+
+        action(root, "undo", "", "")?;
+        let lib = read(root)?;
+        assert!(lib.packages["first.luau"].files.contains_key("mods/t/1.panim"));
+        assert!(!lib.packages.contains_key("second.luau"));
+        assert_eq!(fs::read(root.join("mods/t/1.panim"))?, b"old");
+        assert!(!root.join("scripts/second.luau").exists());
+        Ok(())
+    }
+
+    #[test]
+    fn a_mod_with_every_file_replaced_is_removed() -> Result<()> {
+        let t = tempfile::tempdir()?;
+        let root = t.path();
+        let input = root.join("in");
+        // Asset packs have no entry point, so all their files can be taken.
+        let first = folder(&input, "first", &["mods/textures/a.dgtex"], b"old")?;
+        add(root, &[first], false, None)?;
+        let id = read(root)?.last;
+        let second = folder(
+            &input,
+            "second",
+            &["mods/textures/a.dgtex", "mods/textures/b.dgtex"],
+            b"new",
+        )?;
+        let out = replace(root, &second)?;
+        assert!(out.notes.iter().any(|n| n.contains("has no files left")));
+        let lib = read(root)?;
+        assert!(!lib.packages.contains_key(&id));
+        assert!(lib.previous.contains_key(&id));
+        assert!(lib.packages.values().all(|p| !p.files.is_empty()));
+        action(root, "undo", "", "")?;
+        assert!(read(root)?.packages.contains_key(&id));
+        assert_eq!(fs::read(root.join("mods/textures/a.dgtex"))?, b"old");
+        assert!(!root.join("mods/textures/b.dgtex").exists());
+        Ok(())
+    }
+
+    #[test]
+    fn mirrored_native_copies_change_owner_together() -> Result<()> {
+        let t = tempfile::tempdir()?;
+        let root = t.path();
+        fs::create_dir_all(root.join("native"))?;
+        fs::write(root.join("native/vise_core.dll"), b"installed")?;
+        let input = root.join("in");
+        const SHARED: &str = "mods/textures/shared.dgtex";
+        let files = ["scripts/first.luau", SHARED, "mods/textures/own.dgtex"];
+        add(root, &[folder(&input, "first", &files, b"old")?], false, None)?;
+        let second = folder(&input, "second", &["scripts/second.luau", SHARED], b"new")?;
+        let shown = preview(root, std::slice::from_ref(&second))?;
+        assert!(shown.blockers.is_empty(), "{:?}", shown.blockers);
+        replace(root, &second)?;
+        let lib = read(root)?;
+        for rel in [SHARED.to_owned(), format!("native/{SHARED}")] {
+            assert!(!lib.packages["first.luau"].files.contains_key(&rel));
+            assert!(lib.packages["second.luau"].files.contains_key(&rel));
+            assert_eq!(fs::read(root.join(&rel))?, b"new");
+        }
+        action(root, "undo", "", "")?;
+        for rel in [SHARED.to_owned(), format!("native/{SHARED}")] {
+            assert!(read(root)?.packages["first.luau"].files.contains_key(&rel));
+            assert_eq!(fs::read(root.join(&rel))?, b"old");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn manual_marketplace_and_edited_files_are_not_replaced() -> Result<()> {
+        let t = tempfile::tempdir()?;
+        let root = t.path();
+        let input = root.join("in");
+        let first = folder(&input, "first", &["scripts/first.luau", "mods/t/1.panim"], b"old")?;
+        add(root, &[first], false, None)?;
+        let second = folder(&input, "second", &["scripts/second.luau", "mods/t/1.panim"], b"new")?;
+        let refused = |why: &str| -> Result<()> {
+            let shown = preview(root, std::slice::from_ref(&second))?;
+            assert!(shown.blockers.iter().any(|b| b.contains(why)), "{:?}", shown.blockers);
+            let error = replace(root, &second).unwrap_err().to_string();
+            assert!(error.contains(why), "{error}");
+            Ok(())
+        };
+        fs::write(root.join("mods/t/1.panim"), b"mine")?;
+        refused("changed outside Mod Manager")?;
+        assert_eq!(fs::read(root.join("mods/t/1.panim"))?, b"mine");
+        fs::write(root.join("mods/t/1.panim"), b"old")?;
+
+        let mut lib = read(root)?;
+        lib.packages.get_mut("first.luau").unwrap().manual = true;
+        // A manual mod that is off stays listed while its copy is kept.
+        lib.packages.get_mut("first.luau").unwrap().enabled = false;
+        save(root, STATE, &lib)?;
+        refused("already owned by first.luau")?;
+        assert!(preview(root, std::slice::from_ref(&second))?.overlaps.is_empty());
+
+        let claimed = Map::from([("mods/t/1.panim".to_owned(), "Shop".to_owned())]);
+        lib.packages.get_mut("first.luau").unwrap().manual = false;
+        let mut new = lib.clone();
+        let mut p = lib.packages["first.luau"].clone();
+        p.id = "second.luau".into();
+        p.files.retain(|rel, _| rel == "mods/t/1.panim");
+        assert!(take_over(&lib, &mut new, &claimed, &Set::new(), &mut p).is_empty());
+        assert!(admit(root, &lib, &new, &claimed, &Set::new(), &p, false).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn identical_files_nobody_has_are_taken_over() -> Result<()> {
+        let t = tempfile::tempdir()?;
+        let root = t.path();
+        let data = folder(root, "mods/t", &["1.panim"], b"same")?.join("1.panim");
+        let source = folder(
+            &root.join("in"),
+            "pack",
+            &["scripts/pack.luau", "mods/t/1.panim"],
+            b"same",
+        )?;
+        let shown = preview(root, std::slice::from_ref(&source))?;
+        assert!(shown.blockers.is_empty() && shown.overlaps.is_empty());
+        assert!(shown.packages[0]
+            .files
+            .contains(&("mods/t/1.panim".into(), "same")));
+        let out = add(root, &[source], false, None)?;
+        assert_eq!(out.notes, shown.notes);
+        assert!(out.notes.iter().any(|n| n.starts_with("1 file(s) already")));
+        // Undo leaves what was there before the install.
+        action(root, "undo", "", "")?;
+        assert!(read(root)?.packages.is_empty());
+        assert_eq!(fs::read(&data)?, b"same");
+        assert!(!root.join("scripts/pack.luau").exists());
+        Ok(())
+    }
+
+    #[test]
+    fn different_files_nobody_has_are_replaced_only_on_request() -> Result<()> {
+        let t = tempfile::tempdir()?;
+        let root = t.path();
+        let there = ["1.panim", "a.json"];
+        folder(root, "mods/t", &there, b"mine")?;
+        let files = ["scripts/pack.luau", "mods/t/1.panim", "mods/t/a.json"];
+        let source = folder(&root.join("in"), "pack", &files, b"new")?;
+        let shown = preview(root, std::slice::from_ref(&source))?;
+        assert!(shown.blockers.is_empty(), "{:?}", shown.blockers);
+        assert_eq!(
+            shown.overlaps,
+            ["mods/t/1.panim and 1 more will replace files already in the folder"]
+        );
+        assert!(add(root, std::slice::from_ref(&source), true, None).is_err());
+        assert_eq!(fs::read(root.join("mods/t/1.panim"))?, b"mine");
+        replace(root, &source)?;
+        for file in there {
+            assert_eq!(fs::read(root.join("mods/t").join(file))?, b"new");
+        }
+        action(root, "undo", "", "")?;
+        for file in there {
+            assert_eq!(fs::read(root.join("mods/t").join(file))?, b"mine");
+        }
+        assert!(!root.join("scripts/pack.luau").exists());
+        Ok(())
+    }
+
+    #[test]
+    fn untracked_files_of_marketplace_and_manual_mods_stay() -> Result<()> {
+        let t = tempfile::tempdir()?;
+        let root = t.path();
+        folder(root, "mods", &["foo.asi"], b"mine")?;
+        let source = folder(
+            &root.join("in"),
+            "pack",
+            &["mods/foo.asi", "mods/bar.asi"],
+            &pe::sample::dll(&[]),
+        )?;
+        assert!(!preview(root, std::slice::from_ref(&source))?.blockers.is_empty());
+        assert!(replace(root, &source).is_err());
+        assert_eq!(fs::read(root.join("mods/foo.asi"))?, b"mine");
+
+        let lib = Library::default();
+        let p = Package {
+            id: "p".into(),
+            enabled: true,
+            files: Map::from([("mods/foo.asi".into(), "0".repeat(64))]),
+            ..Default::default()
+        };
+        let claimed = Map::from([("mods/foo.asi".to_owned(), "Shop".to_owned())]);
+        assert!(admit(root, &lib, &lib, &claimed, &Set::new(), &p, true).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn mods_picked_together_do_not_replace_each_other() -> Result<()> {
+        let t = tempfile::tempdir()?;
+        let root = t.path();
+        let input = root.join("in");
+        let one = folder(&input, "one", &["scripts/one.luau", "mods/t/1.panim"], b"a")?;
+        let two = folder(&input, "two", &["scripts/two.luau", "mods/t/1.panim"], b"b")?;
+        let shown = preview(root, &[one.clone(), two.clone()])?;
+        assert!(shown.overlaps.is_empty());
+        assert_eq!(shown.blockers.len(), 1);
+        assert!(add_with_replace(root, &[one, two], true, None, true, None).is_err());
+        assert!(!root.join("mods/t/1.panim").exists());
+        Ok(())
+    }
+
+    #[test]
+    fn only_unchanged_settings_are_replaced() -> Result<()> {
+        let t = tempfile::tempdir()?;
+        let root = t.path();
+        let input = root.join("in");
+        let files = ["scripts/first.luau", "mods/t/a.json", "mods/t/b.json"];
+        add(root, &[folder(&input, "first", &files, b"old")?], false, None)?;
+        fs::write(root.join("mods/t/b.json"), b"mine")?;
+        let second = folder(
+            &input,
+            "second",
+            &["scripts/second.luau", "mods/t/a.json", "mods/t/b.json"],
+            b"new",
+        )?;
+        let out = replace(root, &second)?;
+        assert!(out.notes.contains(&"Kept your changed mods/t/b.json.".to_owned()));
+        assert_eq!(fs::read(root.join("mods/t/a.json"))?, b"new");
+        assert_eq!(fs::read(root.join("mods/t/b.json"))?, b"mine");
+        action(root, "undo", "", "")?;
+        assert_eq!(fs::read(root.join("mods/t/a.json"))?, b"old");
+        assert_eq!(fs::read(root.join("mods/t/b.json"))?, b"mine");
+        Ok(())
+    }
+
+    #[test]
+    fn the_last_good_session_gets_replaced_files_back() -> Result<()> {
+        let t = tempfile::tempdir()?;
+        let root = t.path();
+        let input = root.join("in");
+        let first = folder(&input, "first", &["scripts/first.luau", "mods/t/1.panim"], b"old")?;
+        add(root, &[first], false, None)?;
+        // (As a successful session records it, without taking the lock the
+        // command tests need.)
+        let mut lib = read(root)?;
+        lib.good = Some(lib.packages.clone());
+        save(root, STATE, &lib)?;
+        let second = folder(&input, "second", &["scripts/second.luau", "mods/t/1.panim"], b"new")?;
+        replace(root, &second)?;
+        action(root, "good", "", "")?;
+        let lib = read(root)?;
+        assert!(lib.packages["first.luau"].files.contains_key("mods/t/1.panim"));
+        assert!(!lib.packages["second.luau"].enabled);
+        assert_eq!(fs::read(root.join("mods/t/1.panim"))?, b"old");
         Ok(())
     }
 
@@ -3423,14 +4496,230 @@ mod tests {
         );
         action(&root, "adopt", "", "")?;
         let l = read(&root)?;
-        println!(
-            "{} packages, {} paths",
-            l.packages.len(),
-            l.packages.values().map(|p| p.files.len()).sum::<usize>()
-        );
+        println!("{} packages, {} paths", l.packages.len(), l.packages.values().map(|p| p.files.len()).sum::<usize>());
         for p in l.packages.values() {
             println!("{} ({})", p.title, p.files.len());
         }
+        Ok(())
+    }
+
+    #[test]
+    fn bundled_vise_files_are_skipped_when_vise_is_installed() -> Result<()> {
+        let t = tempfile::tempdir()?;
+        let root = t.path();
+        let mut old = Library::default();
+        let mut vise_files = Files::new();
+        for rel in [
+            "vise_core.dll",
+            "native/vise_core.dll",
+            "plugins/vise-luau.asi",
+            "native/plugins/vise-luau.asi",
+            "scripts/lib/debug_draw.luau",
+            "native/scripts/lib/debug_draw.luau",
+        ] {
+            let p = root.join(rel);
+            fs::create_dir_all(p.parent().unwrap())?;
+            fs::write(&p, b"v")?;
+            vise_files.insert(rel.into(), remember(root, &p)?);
+        }
+        old.packages.insert(
+            "vise".into(),
+            Package {
+                id: "vise".into(),
+                title: "VISE Runner".into(),
+                version: "1.2.0".into(),
+                enabled: true,
+                manual: false,
+                files: vise_files,
+                defaults: Files::new(),
+                shared: Files::new(),
+            },
+        );
+        save(root, STATE, &old)?;
+        let src = root.join("in/mod");
+        fs::create_dir_all(src.join("scripts/lib"))?;
+        fs::write(src.join("scripts/web_swing.luau"), b"return 1")?;
+        fs::write(src.join("scripts/lib/debug_draw.luau"), b"other")?;
+        fs::write(src.join("vise_core.dll"), pe::sample::dll(&[]))?;
+        let shown = preview(root, &[src.clone()])?;
+        assert!(shown.blockers.is_empty(), "{:?}", shown.blockers);
+        assert!(
+            shown
+                .notes
+                .iter()
+                .any(|n| n.contains("bundled VISE Runner") && n.contains("already provides")),
+            "{:?}",
+            shown.notes
+        );
+        let files: Vec<&str> = shown.packages[0]
+            .files
+            .iter()
+            .map(|f| f.0.as_str())
+            .collect();
+        assert!(files.contains(&"scripts/web_swing.luau"));
+        assert!(files.contains(&"native/scripts/web_swing.luau"));
+        assert!(!files.iter().any(|f| f.ends_with("debug_draw.luau")));
+        assert!(!files.iter().any(|f| f.ends_with("vise_core.dll")));
+        add(root, &[src], false, None)?;
+        assert!(root.join("scripts/web_swing.luau").is_file());
+        assert_eq!(fs::read(root.join("scripts/lib/debug_draw.luau"))?, b"v");
+        Ok(())
+    }
+
+    #[test]
+    fn vise_only_bundle_is_not_stripped_empty() -> Result<()> {
+        let t = tempfile::tempdir()?;
+        let root = t.path();
+        let mut old = Library::default();
+        let mut vise_files = Files::new();
+        vise_files.insert("scripts/lib/debug_draw.luau".into(), "h1".into());
+        vise_files.insert("plugins/vise-luau.asi".into(), "h2".into());
+        old.packages.insert(
+            "vise".into(),
+            Package {
+                id: "vise".into(),
+                title: "VISE Runner".into(),
+                version: "1.2.0".into(),
+                enabled: true,
+                manual: false,
+                files: vise_files,
+                defaults: Files::new(),
+                shared: Files::new(),
+            },
+        );
+        let new = old.clone();
+        let mut cand = Package {
+            id: "renamed-vise".into(),
+            title: "Renamed".into(),
+            version: "1".into(),
+            enabled: true,
+            manual: false,
+            files: Files::from([
+                ("scripts/lib/debug_draw.luau".into(), "h9".into()),
+                ("plugins/vise-luau.asi".into(), "h8".into()),
+            ]),
+            defaults: Files::new(),
+            shared: Files::new(),
+        };
+        let mut notes = Vec::new();
+        drop_provided(root, &old, &new, &Map::new(), &mut cand, &mut notes)?;
+        assert_eq!(cand.files.len(), 2);
+        assert!(notes.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn vise_package_stays_intact_and_mirrors_to_native() -> Result<()> {
+        let t = tempfile::tempdir()?;
+        let root = t.path();
+        fs::create_dir_all(root.join("native"))?;
+        fs::write(root.join("native/vise_core.dll"), b"")?;
+        let pkg = root.join("in/pkg/packages/atm_mod");
+        fs::create_dir_all(pkg.join("plugins"))?;
+        fs::create_dir_all(pkg.join("scripts/lib"))?;
+        fs::write(
+            pkg.join("vise.mod.json"),
+            br#"{"schema":"vise.mod.v1","id":"atm_mod","entry":"scripts/main.luau","plugins":["plugins/atm-mod.asi"]}"#,
+        )?;
+        fs::write(pkg.join("plugins/atm-mod.asi"), pe::sample::vise())?;
+        fs::write(pkg.join("scripts/main.luau"), b"require('@/atm_bank')")?;
+        fs::write(pkg.join("scripts/lib/atm_bank.luau"), b"return {}")?;
+        let src = root.join("in/pkg");
+        let shown = preview(root, &[src.clone()])?;
+        assert!(shown.blockers.is_empty(), "{:?}", shown.blockers);
+        let files: Vec<&str> = shown.packages[0]
+            .files
+            .iter()
+            .map(|f| f.0.as_str())
+            .collect();
+        for expected in [
+            "packages/atm_mod/vise.mod.json",
+            "packages/atm_mod/plugins/atm-mod.asi",
+            "packages/atm_mod/scripts/main.luau",
+            "packages/atm_mod/scripts/lib/atm_bank.luau",
+            "native/packages/atm_mod/vise.mod.json",
+            "native/packages/atm_mod/plugins/atm-mod.asi",
+            "native/packages/atm_mod/scripts/main.luau",
+            "native/packages/atm_mod/scripts/lib/atm_bank.luau",
+        ] {
+            assert!(files.contains(&expected), "missing {expected} in {files:?}");
+        }
+        assert!(!files.contains(&"scripts/main.luau"));
+        assert!(!files.contains(&"plugins/atm-mod.asi"));
+        add(root, &[src], false, None)?;
+        assert!(root.join("native/packages/atm_mod/scripts/main.luau").is_file());
+        assert!(root.join("native/packages/atm_mod/plugins/atm-mod.asi").is_file());
+        assert!(!root.join("native/scripts/main.luau").exists());
+        assert!(!root.join("native/plugins/atm-mod.asi").exists());
+        Ok(())
+    }
+
+    #[test]
+    fn shared_runtime_hands_off_on_disable_and_deduplicates_on_re_enable() -> Result<()> {
+        let t = tempfile::tempdir()?;
+        let root = t.path();
+        let runtime = pe::sample::dll(&["KERNEL32.dll"]);
+        for (name, script) in [("mod_a", b"return 'a'"), ("mod_b", b"return 'b'")] {
+            let dir = root.join(format!("in/{name}/mods"));
+            fs::create_dir_all(&dir)?;
+            fs::write(dir.join(format!("{name}.luau")), script)?;
+            fs::write(dir.join("vcruntime140.dll"), &runtime)?;
+        }
+        add(root, &[root.join("in/mod_a")], false, None)?;
+        add(root, &[root.join("in/mod_b")], false, None)?;
+        let lib = read(root)?;
+        let id_a = lib.packages.values().find(|p| p.files.contains_key("mods/mod_a.luau")).unwrap().id.clone();
+        let id_b = lib.packages.values().find(|p| p.files.contains_key("mods/mod_b.luau")).unwrap().id.clone();
+        assert!(lib.packages[&id_a].files.contains_key("mods/vcruntime140.dll"));
+        assert!(!lib.packages[&id_b].files.contains_key("mods/vcruntime140.dll"));
+        assert!(lib.packages[&id_b].shared.contains_key("mods/vcruntime140.dll"));
+        let shared_hash = lib.packages[&id_b].shared["mods/vcruntime140.dll"].clone();
+        assert!(blob(root, &shared_hash)?.is_file());
+        assert!(root.join("mods/vcruntime140.dll").is_file());
+
+        // Disabling Mod A hands vcruntime140.dll to enabled Mod B without deleting it.
+        action(root, "toggle", &id_a, "")?;
+        let lib = read(root)?;
+        assert!(!lib.packages[&id_a].enabled);
+        assert!(lib.packages[&id_b].enabled);
+        assert!(lib.packages[&id_b].files.contains_key("mods/vcruntime140.dll"));
+        assert!(root.join("mods/vcruntime140.dll").is_file());
+
+        // Re-enabling Mod A deduplicates back cleanly without a duplicate-owner error.
+        action(root, "toggle", &id_a, "")?;
+        let lib = read(root)?;
+        let owners: Vec<_> = lib
+            .packages
+            .values()
+            .filter(|p| p.files.contains_key("mods/vcruntime140.dll"))
+            .collect();
+        assert_eq!(owners.len(), 1);
+        assert!(root.join("mods/vcruntime140.dll").is_file());
+
+        // Disabling both removes the runtime from disk; re-enabling Mod B alone restores it.
+        action(root, "toggle", &id_a, "")?;
+        action(root, "toggle", &id_b, "")?;
+        assert!(!root.join("mods/vcruntime140.dll").exists());
+        action(root, "toggle", &id_b, "")?;
+        assert!(root.join("mods/vcruntime140.dll").is_file());
+        assert_eq!(fs::read(root.join("mods/vcruntime140.dll"))?, runtime);
+        Ok(())
+    }
+
+    #[test]
+    fn packages_folder_without_manifest_keeps_legacy_routing() -> Result<()> {
+        let t = tempfile::tempdir()?;
+        let root = t.path();
+        let src = root.join("in/loose/packages/foo/scripts");
+        fs::create_dir_all(&src)?;
+        fs::write(src.join("only.luau"), b"return 1")?;
+        let shown = preview(root, &[root.join("in/loose")])?;
+        let files: Vec<&str> = shown.packages[0]
+            .files
+            .iter()
+            .map(|f| f.0.as_str())
+            .collect();
+        assert_eq!(files, ["scripts/only.luau"]);
         Ok(())
     }
 }

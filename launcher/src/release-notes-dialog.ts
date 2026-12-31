@@ -80,7 +80,7 @@ export function closeReleaseNotes(): void {
 }
 
 /** Show a read-only modal dialog for the release notes already fetched by check_update. */
-export function openReleaseNotes(info: UpdateInfo, opener?: HTMLElement | null): void {
+export function openReleaseNotes(info: UpdateInfo, opener?: HTMLElement | null, onOpenRollback?: () => void): void {
   if (activeDialog?.isConnected && activeDialog.open) {
     activeDialog.focus()
     return
@@ -146,6 +146,18 @@ export function openReleaseNotes(info: UpdateInfo, opener?: HTMLElement | null):
     urlEl.textContent = releaseUrl
     urlEl.title = releaseUrl
     foot.append(urlEl)
+  }
+
+  if (onOpenRollback) {
+    const rollbackBtn = document.createElement('button')
+    rollbackBtn.type = 'button'
+    rollbackBtn.className = 'btn sm ghost'
+    rollbackBtn.textContent = 'Switch / Rollback version…'
+    rollbackBtn.addEventListener('click', () => {
+      dialog.close()
+      onOpenRollback()
+    })
+    foot.append(rollbackBtn)
   }
 
   const closeBtn = document.createElement('button')

@@ -108,6 +108,9 @@ struct Tally {
     done: [u32; 600],
     /// Until the next frame's first job was queued, all together (microseconds).
     rest: u64,
+    /// Time between the last two finishes, in microseconds, and frames with both.
+    gap: u64,
+    pairs: u32,
     /// How often each kind was the last one done.
     last: [u32; KINDS],
 }
@@ -144,6 +147,8 @@ struct Side {
     jobs: AtomicU64,
     done: [AtomicU32; 600],
     rest: AtomicU64,
+    gap: AtomicU64,
+    pairs: AtomicU32,
     last: [AtomicU32; KINDS],
 }
 
@@ -155,6 +160,8 @@ impl Default for Side {
             jobs: AtomicU64::new(0),
             done: [const { AtomicU32::new(0) }; 600],
             rest: AtomicU64::new(0),
+            gap: AtomicU64::new(0),
+            pairs: AtomicU32::new(0),
             last: [const { AtomicU32::new(0) }; KINDS],
         }
     }
@@ -165,13 +172,17 @@ impl Tallies {
     const SIDE: u32 = 63;
 
     /// A frame of so many jobs was done after `done` microseconds, `rest` before the next one began, and a job of the kind `last` ended it.
-    fn count(&self, jobs: u32, done: u32, rest: u64, last: usize) {
+    fn count(&self, jobs: u32, done: u32, rest: u64, last: usize, gap: Option<u32>) {
         // (Acquire: what a line took from this side before is nought here.)
         let side = &self.sides[(self.began.fetch_add(1, Acquire) >> Self::SIDE) as usize];
         side.frames.fetch_add(1, Relaxed);
         side.jobs.fetch_add(u64::from(jobs), Relaxed);
         side.done[(done as usize / 100).min(side.done.len() - 1)].fetch_add(1, Relaxed);
         side.rest.fetch_add(rest, Relaxed);
+        if let Some(us) = gap {
+            side.gap.fetch_add(u64::from(us), Relaxed);
+            side.pairs.fetch_add(1, Relaxed);
+        }
         side.last[last % KINDS].fetch_add(1, Relaxed);
         side.over.fetch_add(1, Release);
     }
@@ -199,6 +210,8 @@ impl Tallies {
             jobs: side.jobs.swap(0, Relaxed),
             done: std::array::from_fn(|i| side.done[i].swap(0, Relaxed)),
             rest: side.rest.swap(0, Relaxed),
+            gap: side.gap.swap(0, Relaxed),
+            pairs: side.pairs.swap(0, Relaxed),
             last: std::array::from_fn(|i| side.last[i].swap(0, Relaxed)),
         }
     }
@@ -225,11 +238,11 @@ struct State {
     long: u32,
     kinds: [Kind; KINDS],
     since: Instant,
-    /// The frame under way: when its first job was queued (microseconds after `since`), how many there are, and which was done last, and when: that times
-    /// 256, and its kind.
+    /// The frame under way: when its first job was queued (microseconds after `since`), how many there are and the last two finishes.
     began: AtomicU64,
     jobs: AtomicU32,
-    last: AtomicU32,
+    last: AtomicU64,
+    measure_gap: bool,
     /// How many threads are in a job they took ahead of its turn.
     ahead: AtomicU32,
     tally: Tallies,
@@ -450,7 +463,8 @@ impl State {
             since: Instant::now(),
             began: AtomicU64::new(0),
             jobs: AtomicU32::new(0),
-            last: AtomicU32::new(0),
+            last: AtomicU64::new(0),
+            measure_gap: crate::render::programs::state_scan(),
             ahead: AtomicU32::new(0),
             tally: Tallies::default(),
         }
@@ -465,16 +479,33 @@ impl State {
         u32::try_from(self.clock().saturating_sub(self.began.load(Relaxed))).unwrap_or(u32::MAX)
     }
 
+    /// One relaxed update as before. A worker can be delayed after reading the clock, so keep
+    /// the two greatest stamps together, latest in the high word. A tie counts twice, even for
+    /// the same kind. Start at one so a finish in the first microsecond is distinct from none.
+    fn finished(&self, ended: u32, kind: usize) {
+        let stamp = (ended.min(u32::MAX / 256 - 1) + 1) * 256 + kind as u32;
+        if !self.measure_gap {
+            self.last.fetch_max(u64::from(stamp) << 32, Relaxed);
+            return;
+        }
+        let _ = self.last.try_update(Relaxed, Relaxed, |both| {
+            let last = (both >> 32) as u32;
+            (stamp > both as u32).then(|| (u64::from(last.max(stamp)) << 32) | u64::from(last.min(stamp)))
+        });
+    }
+
     /// The first job of another frame is queued: all of the one before are done.
     fn begins(&self) {
         let now = self.clock();
-        let (before, last, jobs) = (self.began.swap(now, Relaxed), self.last.swap(0, Relaxed), self.jobs.swap(0, Relaxed));
-        let done = last / 256;
+        let (before, both, jobs) = (self.began.swap(now, Relaxed), self.last.swap(0, Relaxed), self.jobs.swap(0, Relaxed));
+        let (last, second) = ((both >> 32) as u32, both as u32);
+        let done = (last / 256).saturating_sub(1);
         // (Not what lies between two worlds.)
         if done == 0 || now - before > 1_000_000 {
             return;
         }
-        self.tally.count(jobs, done, (now - before).saturating_sub(u64::from(done)), last as usize % 256);
+        let gap = (second != 0).then(|| last / 256 - second / 256);
+        self.tally.count(jobs, done, (now - before).saturating_sub(u64::from(done)), last as usize % 256, gap);
     }
 
     /// Whether the job at `task` may go ahead of its turn, for which it is lent its pages.
@@ -717,7 +748,7 @@ impl State {
         let ended = self.now();
         // (Two threads with jobs of the same kind may lose one of two readings: it is an average of many.)
         kind.takes.store(average(kind.takes.load(Relaxed), ended.saturating_sub(began).max(1)), Relaxed);
-        self.last.fetch_max(ended.min(u32::MAX / 256) * 256 + took.kind as u32, Relaxed);
+        self.finished(ended, took.kind);
         if took.passed {
             self.passed.fetch_sub(1, Relaxed);
         }
@@ -748,9 +779,14 @@ impl State {
             b.stretch_ends();
             line
         });
+        let gap = if t.pairs == 0 {
+            String::new()
+        } else {
+            format!(", mean gap between the last two {:.3} ms", t.gap as f64 / f64::from(t.pairs) / 1000.0)
+        };
         Some(format!(
             "recording{}: {} frames of {:.0} jobs; all done {:.1} ms after the first was queued (half of the frames; 9 of 10 {:.1}, 99 of 100 {:.1}), and {:.1} ms until the \
-             next frame's; last done: {}; the longest: {}{loans}",
+             next frame's{gap}; last done: {}; the longest: {}{loans}",
             if self.on { "" } else { " in the engine's order" },
             t.frames,
             t.jobs as f64 / f64::from(t.frames),
@@ -776,6 +812,7 @@ extern "system" fn made(job: usize, record: usize, number: u32, index: u32, coun
     if let Some(s) = STATE.get() {
         if index == 0 {
             super::object_room::look();
+            super::job_room::look();
             s.begins();
         }
         s.jobs.fetch_add(1, Relaxed);
@@ -1692,6 +1729,39 @@ mod tests {
     }
 
     #[test]
+    fn the_gap_uses_the_two_latest_finishes_even_out_of_order() {
+        let mut ring = Ring::new(0, true);
+        let s = &mut ring.state;
+        s.measure_gap = true;
+        for finishes in [&[(2_313, 1), (20, 2), (1_111, 1)][..], &[(80, 1), (80, 1)], &[(700, 2)]] {
+            for &(us, kind) in finishes {
+                s.finished(us, kind);
+            }
+            s.begins();
+        }
+        // The tie contributes zero, the single job contributes no sample.
+        let line = s.line().unwrap();
+        assert!(line.contains("mean gap between the last two 0.601 ms"), "{line}");
+        s.finished(0, 0);
+        s.finished(1_234, 1);
+        s.begins();
+        assert!(s.line().unwrap().contains("1.234 ms"));
+        for enabled in [true, false] {
+            s.measure_gap = enabled;
+            std::thread::scope(|scope| {
+                for (us, kind) in [(5_000, 1), (5_000, 9), (4_999, 4), (5_002, 3)] {
+                    let state = &*s;
+                    scope.spawn(move || state.finished(us, kind));
+                }
+            });
+            s.begins();
+            let t = s.tally.take();
+            assert_eq!((t.last[3], t.done[50]), (1, 1));
+            assert_eq!((t.pairs, t.gap), if enabled { (1, 2) } else { (0, 0) });
+        }
+    }
+
+    #[test]
     fn the_log_says_what_ended_the_frames() {
         let ring = Ring::new(0, true);
         let s = &ring.state;
@@ -1719,6 +1789,7 @@ mod tests {
         let (tallies, over) = (Tallies::default(), AtomicUsize::new(0));
         let whole = |t: Tally| {
             assert_eq!((t.jobs, t.rest), (u64::from(t.frames) * 50, u64::from(t.frames) * 7));
+            assert_eq!((t.pairs, t.gap), (t.frames, u64::from(t.frames) * 123));
             assert_eq!([t.done.iter().sum::<u32>(), t.last.iter().sum()], [t.frames; 2]);
             for (kind, (_, slot)) in DONE.into_iter().enumerate() {
                 assert_eq!(t.done[slot], t.last[kind]);
@@ -1738,7 +1809,7 @@ mod tests {
             for (kind, (done, _)) in DONE.into_iter().enumerate() {
                 let (tallies, over) = (&tallies, &over);
                 scope.spawn(move || {
-                    (0..FRAMES).for_each(|_| tallies.count(50, done, 7, kind));
+                    (0..FRAMES).for_each(|_| tallies.count(50, done, 7, kind, Some(123)));
                     over.fetch_add(1, Release);
                 });
             }
@@ -1756,7 +1827,7 @@ mod tests {
         for _ in 0..3 {
             s.begins();
             s.jobs.store(5, Relaxed);
-            s.last.store(1_000 * 256 + 1, Relaxed);
+            s.finished(1_000, 1);
         }
         drop(line);
         let t = s.tally.take();

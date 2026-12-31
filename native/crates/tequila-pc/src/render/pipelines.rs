@@ -19,6 +19,7 @@
 //! * A **rectangle** list is three corners a rectangle, which D3D12 has no topology for ([`Rectangles`]).
 //! * **Joined pairs** of a mesh and a pixel program ([`super::joined`]), and formats the card does not have ([`super::formats`]).
 //! * **Blending into whole numbers** ([`blend`]).
+//! * The **depth bias** of shadows, which the list sets where the card can ([`super::list_bias`]): what differs in that alone is one [`Made`].
 //!
 //! What the driver's compiler made of a pipeline is kept on disk ([`super::compiled`]) and given back to it the next time.
 use std::cell::RefCell;
@@ -50,7 +51,7 @@ use super::pack::{Code, Pack};
 use super::plan::{Plan, Source};
 use super::prepare::Access;
 use super::slow::{self, On};
-use super::{joined, meshtrim, rectangles, rootsig, sampler_places, values};
+use super::{joined, list_bias, meshtrim, rectangles, rootsig, sampler_places, values};
 
 /// shaders/quad_mask.hlsl, as its header says how.
 pub const QUAD_MASK_SHADER: &[u8] = include_bytes!("../../shaders/quad_mask.dxil");
@@ -116,6 +117,8 @@ pub struct Made {
     pub rectangles: Rectangles,
     /// Its groups do two of the engine's each, if they are told to ([`super::parts::paired`]).
     pub(super) paired: bool,
+    /// It has no depth bias of its own: the list has to be told one whenever it is set ([`list_bias`]).
+    pub(super) listed: bool,
     /// The state, in a box of its own. Null: there is none (yet, or any more).
     state: AtomicPtr<State>,
     /// Why there is none and never will be.
@@ -129,6 +132,8 @@ pub struct Made {
     recipe: Option<Recipe>,
     /// By what its description says ([`super::ahead::name_of`]).
     name: Name,
+    /// The same for whoever writes down what was drawn with. Another one only where several of the engine's share this: then that of the first.
+    said: Name,
     /// The last turn ([`Pipelines::turn`]) in which a draw wanted it. 0: none did.
     last: AtomicU32,
     /// Since when a thread makes it, by [`clock`]. 0: none does.
@@ -424,6 +429,12 @@ impl Made {
         }
     }
 
+    /// What a list of what was drawn with calls it.
+    #[cfg(test)]
+    pub(super) fn said_as(&self) -> Name {
+        self.said
+    }
+
     pub(super) fn is_compute(&self) -> bool {
         self.recipe.as_ref().is_some_and(|r| r.programs.first.stage == Stage::Compute)
     }
@@ -527,7 +538,7 @@ impl Made {
 
     /// A pipeline there will be no state of.
     fn refused(why: String, name: Name) -> Self {
-        let made = Self::new(Arc::new(Plan { slot_entries: Vec::new(), system: None, reno4: None, stages: Vec::new(), dwords: 0 }), None, Rectangles::No, None, name);
+        let made = Self::new(Arc::new(Plan { slot_entries: Vec::new(), slot_index: Default::default(), system: None, reno4: None, stages: Vec::new(), dwords: 0 }), None, Rectangles::No, None, name);
         made.finish(Err(why));
         made
     }
@@ -538,6 +549,7 @@ impl Made {
             signature,
             rectangles,
             paired: false,
+            listed: false,
             state: AtomicPtr::default(),
             failed: OnceLock::new(),
             done: Mutex::new(false),
@@ -545,6 +557,7 @@ impl Made {
             asked: AtomicU8::new(NOT_ASKED),
             recipe,
             name,
+            said: name,
             last: AtomicU32::new(0),
             since: AtomicU64::new(0),
         }
@@ -661,6 +674,8 @@ struct Shared {
     /// finds another.
     most_ahead: [usize; 2],
     options: Options,
+    /// Lists set the depth bias of shadows ([`list_bias`]).
+    list_bias: bool,
     restore: Restore,
     formats: Formats,
     /// By [`key`].
@@ -811,6 +826,11 @@ impl Pipelines {
 
     /// The same, which keeps what the driver makes.
     pub(crate) fn with(device: &ID3D12Device, pack: Arc<Pack>, threads: usize, compiled: Option<Compiled>) -> Result<Self, String> {
+        Self::biased(device, pack, threads, compiled, list_bias::on(device))
+    }
+
+    /// `list_bias`: lists set the depth bias of shadows.
+    pub(super) fn biased(device: &ID3D12Device, pack: Arc<Pack>, threads: usize, compiled: Option<Compiled>, list_bias: bool) -> Result<Self, String> {
         let asked = ahead_asked();
         let options = Options::new(threads, asked);
         let shared = Arc::new(Shared {
@@ -821,6 +841,7 @@ impl Pipelines {
             broken: OnceLock::new(),
             most_ahead: most_ahead(threads, asked, options.pace),
             options,
+            list_bias,
             restore: Restore::default(),
             formats: Formats::of(device),
             all: RwLock::default(),
@@ -954,6 +975,11 @@ impl Pipelines {
 
     /// [`Self::get`] for a pipeline a later draw may want: made when nothing else is to do.
     pub fn prepare(&self, of: &Pipeline, quad: bool) -> Arc<Made> {
+        if !self.keep_graphics && crate::engine::pipeline_eh::defer(of, quad) {
+            // Leave NOT_ASKED alone. A concurrent or later get still owns the
+            // same entry and queues NOW, with no phantom work for preload.wait.
+            return self.shared.entry(of, quad);
+        }
         if self.shared.options.pace && !self.threads.is_empty() {
             super::preload::pace_startup(|| self.pending());
         }
@@ -1018,6 +1044,13 @@ impl Pipelines {
         recipe.with_code(&s.device, &s.pack, Some(compiled), |_, _, name, _| Ok((recipe.missing(name, compiled, s.finished.get(), s.broken.get()), name)))
     }
 
+    /// The name a pipeline is kept under.
+    #[cfg(test)]
+    pub(super) fn missing_name(&self, of: &Pipeline) -> Name {
+        let recipe = self.shared.recipe(of, false).unwrap().1;
+        recipe.with_code(&self.shared.device, &self.shared.pack, None, |_, _, name, _| Ok(name)).unwrap()
+    }
+
     /// What the driver has to do for a pipeline whose programs are new to it, in milliseconds of a thread: by how long their code is. (From 1,500 of
     /// the engine's on a Ryzen 7800X3D, 12-23. What counts is how they compare.)
     pub(crate) fn work(&self, of: &Pipeline) -> u32 {
@@ -1056,12 +1089,22 @@ impl Pipelines {
         &self.shared.device
     }
 
+    /// Whether this one's depth bias is the list's: others that differ in that alone are kept under the same name.
+    pub(super) fn listed(&self, of: &Pipeline) -> bool {
+        self.shared.listed(of)
+    }
+
     /// Standalone preparation owns the last handle after its scoped workers
     /// join. Drain both files before the parent can record a complete cache.
     pub(super) fn finish_writes(&mut self) -> bool {
         let Some(shared) = Arc::get_mut(&mut self.shared) else { return false };
         let kept = shared.compiled.as_mut().is_some_and(Compiled::close);
         shared.finished.get().is_none_or(Finished::flush) && kept
+    }
+
+    /// Whether the driver made a pipeline to keep, and did not only take back what was kept.
+    pub(super) fn has_new(&self) -> bool {
+        self.shared.compiled.as_ref().is_some_and(|compiled| compiled.new_ones() > 0)
     }
 
     /// How much of what was to be kept could not be written.
@@ -1168,7 +1211,7 @@ impl Pipelines {
 
     /// The names of the pipelines draws wanted since a turn, the latest first.
     pub(crate) fn wanted_since(&self, turn: u32) -> Vec<Name> {
-        let mut of: Vec<(u32, Name)> = lock(&self.shared.there).iter().map(|m| (m.last.load(Ordering::Relaxed), m.name)).filter(|(last, _)| *last >= turn.max(1)).collect();
+        let mut of: Vec<(u32, Name)> = lock(&self.shared.there).iter().map(|m| (m.last.load(Ordering::Relaxed), m.said)).filter(|(last, _)| *last >= turn.max(1)).collect();
         of.sort_by_key(|(last, _)| std::cmp::Reverse(*last));
         of.into_iter().map(|(_, name)| name).collect()
     }
@@ -1178,6 +1221,11 @@ impl Pipelines {
         let s = &self.shared;
         let Some(compiled) = &s.compiled else { return "nothing is kept on disk".into() };
         let mut text = compiled.line();
+        let (skipped, deferred) = crate::engine::pipeline_eh::counts();
+        if skipped != 0 || deferred != 0 {
+            use std::fmt::Write;
+            let _ = write!(text, "; interface: {skipped} builder requests skipped, {deferred} PC warmups deferred");
+        }
         if s.options.timing {
             use std::fmt::Write;
             let n = |v: &AtomicU64| v.load(Ordering::Relaxed);
@@ -1236,16 +1284,17 @@ impl Drop for Made {
 }
 
 /// Release both the scratch borrow and the index before describing a miss, which can call the driver.
+/// (`listed`: by its key without the depth bias.)
 fn find_or_describe(
-    all: &RwLock<HashMap<Box<[u8]>, Arc<Made>>>, of: &Pipeline, quad: bool, shared: bool, describe: impl FnOnce(Name) -> Made,
+    all: &RwLock<HashMap<Box<[u8]>, Arc<Made>>>, of: &Pipeline, quad: bool, listed: bool, shared: bool, describe: impl FnOnce(Name) -> Made,
 ) -> Arc<Made> {
     let lookup = if shared {
-        with_key(of, quad, |bytes| {
+        with_key_of(of, quad, listed, |bytes| {
             let known = all.read().unwrap_or_else(PoisonError::into_inner).get(bytes).cloned();
             known.ok_or_else(|| Box::from(bytes))
         })
     } else {
-        let key = key(of, quad);
+        let key = key_of(of, quad, listed);
         let known = all.write().unwrap_or_else(PoisonError::into_inner).get(key.as_slice()).cloned();
         known.ok_or_else(|| key.into_boxed_slice())
     };
@@ -1257,14 +1306,22 @@ fn find_or_describe(
 }
 
 impl Shared {
+    fn listed(&self, of: &Pipeline) -> bool {
+        self.list_bias && of.graphics.as_ref().is_some_and(|g| list_bias::of(g).is_some())
+    }
+
     /// `next`: not behind what is made ahead already.
     fn ask(&self, of: &Pipeline, quad: bool, urgency: u8, next: bool) -> Arc<Made> {
-        let quad = quad && of.compute.is_none();
-        let made = find_or_describe(&self.all, of, quad, self.options.shared_lookup, |name| {
-            self.describe(of, quad, name).unwrap_or_else(|why| Made::refused(why, name))
-        });
+        let made = self.entry(of, quad);
         self.request(&made, urgency, next);
         made
+    }
+
+    fn entry(&self, of: &Pipeline, quad: bool) -> Arc<Made> {
+        let quad = quad && of.compute.is_none();
+        find_or_describe(&self.all, of, quad, self.listed(of), self.options.shared_lookup, |name| {
+            self.describe(of, quad, name).unwrap_or_else(|why| Made::refused(why, name))
+        })
     }
 
     fn request(&self, made: &Arc<Made>, urgency: u8, next: bool) {
@@ -1338,6 +1395,9 @@ impl Shared {
             && recipe.programs.code(&self.pack).is_ok_and(|(code, _)| super::parts::paired(of.compute, &code));
         let mut made = Made::new(plan, Some(recipe.signature.clone()), recipe.rectangles, Some(recipe), name);
         made.paired = paired;
+        if self.listed(of) {
+            (made.listed, made.said) = (true, super::ahead::name_of(of, quad));
+        }
         Ok(made)
     }
 
@@ -1353,14 +1413,15 @@ impl Shared {
         let programs = Programs::of(&self.pack, of, quad)?;
         let (layout, rectangles, name) = self.parts(of, quad, &programs, description)?;
         let signature = layout.signature.clone();
-        let graphics = of.graphics.as_ref().map(|g| self.state_of(g, quad));
-        Ok((layout.plan.clone(), Recipe { signature, programs, rectangles, graphics, name, lasting: layout.lasting, reserve_stream: self.options.stream }))
+        let listed = self.listed(of);
+        let graphics = of.graphics.as_ref().map(|g| self.state_of(g, quad, listed));
+        Ok((layout.plan.clone(), Recipe { signature, programs, rectangles, graphics, listed, name, lasting: layout.lasting, reserve_stream: self.options.stream }))
     }
 
     fn parts(&self, of: &Pipeline, quad: bool, programs: &Programs, description: Option<Name>) -> Result<(Arc<Layout>, Rectangles, Name), String> {
         let inputs = programs.first.stage == Stage::Vertex && of.graphics.as_ref().is_some_and(|g| !g.inputs.is_empty());
         let layout = self.layout(programs, inputs)?;
-        let name = compiled::name(description.unwrap_or_else(|| compiled::name(NAMELESS, &key(of, quad))), &layout.bytes);
+        let name = compiled::name(description.unwrap_or_else(|| compiled::name(NAMELESS, &key_of(of, quad, self.listed(of)))), &layout.bytes);
         let rectangles = if of.graphics.as_ref().is_some_and(|g| g.topology == TOPOLOGY_RECTANGLES) { Rectangles::GeometryStage } else { Rectangles::No };
         let lasting = layout.lasting;
         if !lasting && !self.said.swap(true, Ordering::AcqRel) {
@@ -1427,8 +1488,8 @@ impl Shared {
         Ok(Layout { bytes, signature, plan, lasting })
     }
 
-    /// The engine's state as the card takes it.
-    fn state_of(&self, g: &Graphics, quad: bool) -> Graphics {
+    /// The engine's state as the card takes it. `listed`: without the depth bias.
+    fn state_of(&self, g: &Graphics, quad: bool, listed: bool) -> Graphics {
         let mut targets = g.targets;
         for f in &mut targets.RTFormats {
             *f = self.formats.target(*f);
@@ -1437,12 +1498,13 @@ impl Shared {
         for input in &mut state.inputs {
             input.format = plain(input.format);
         }
+        let biased = D3D12_RASTERIZER_DESC { DepthBias: depth_bias(g.depth_format, g.rasterizer.DepthBias), ..g.rasterizer };
         Graphics {
             blend: blend(&g.blend, &g.targets),
             sample_mask: if quad { u32::MAX } else { g.sample_mask },
             topology: if matches!(g.topology, TOPOLOGY_RECTANGLES | TOPOLOGY_QUADS) { D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE.0 } else { g.topology },
             targets,
-            rasterizer: D3D12_RASTERIZER_DESC { DepthBias: depth_bias(g.depth_format, g.rasterizer.DepthBias), ..g.rasterizer },
+            rasterizer: if listed { list_bias::without(biased) } else { biased },
             depth_format: plain(g.depth_format),
             ..state
         }
@@ -1783,7 +1845,7 @@ impl Scan {
         let s = &*pipelines.shared;
         let compiled = s.compiled.as_ref().ok_or("there is no place to keep pipelines")?;
         let pair = self.pair(&s.pack, of, quad)?;
-        let description = with_key(of, quad, |key| compiled::name(NAMELESS, key));
+        let description = with_key_of(of, quad, s.listed(of), |key| compiled::name(NAMELESS, key));
         let (layout, rectangles, base) = s.parts(of, quad, &pair.programs, Some(description))?;
         let (name, _) = Recipe::variant_of(base, rectangles, &pair.first, pair.pixel.as_deref(), pair.trims, Some(&pair));
         let alternate = pair.alternate.as_ref().map(|code| compiled::name(name, mark(code))).filter(|&key| layout.lasting && compiled.has(key));
@@ -1813,9 +1875,10 @@ impl Prepared {
         let s = &*pipelines.shared;
         let compiled = s.compiled.as_ref().ok_or("there is no place to keep pipelines")?;
         let pair = &self.pair;
+        let listed = s.listed(of);
         let recipe = Recipe {
             programs: pair.programs.clone(), signature: self.signature.clone(), rectangles: self.rectangles,
-            graphics: of.graphics.as_ref().map(|g| s.state_of(g, quad)),
+            graphics: of.graphics.as_ref().map(|g| s.state_of(g, quad, listed)), listed,
             name: self.name, lasting: true, reserve_stream: s.options.stream,
         };
         let mut asked = None;
@@ -2021,6 +2084,8 @@ struct Recipe {
     rectangles: Rectangles,
     /// As the card takes it ([`Shared::state_of`]). None for a compute program.
     graphics: Option<Graphics>,
+    /// The list sets its depth bias.
+    listed: bool,
     /// A name for the description and the root signature; with those of the codes it is what the pipeline is kept under.
     name: Name,
     /// What is compiled in one run is of use in the next ([`sampler_places`]).
@@ -2223,7 +2288,7 @@ impl Recipe {
         }
         let (mut stream, mut inputs) = if self.reserve_stream { SCRATCH.take() } else { Default::default() };
         if self.reserve_stream {
-            stream.0.reserve(if self.graphics.is_some() { 88 } else { 8 });
+            stream.0.reserve(if self.graphics.is_some() { 88 + usize::from(self.listed) } else { 8 });
         }
         stream.add(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_ROOT_SIGNATURE, self.signature.as_raw());
         if let Some(b) = before {
@@ -2258,6 +2323,9 @@ impl Recipe {
             stream.add(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_RENDER_TARGET_FORMATS, g.targets);
             stream.add(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_DEPTH_STENCIL_FORMAT, g.depth_format);
             stream.add(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_SAMPLE_DESC, g.samples);
+            if self.listed {
+                stream.add(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_FLAGS, D3D12_PIPELINE_STATE_FLAG_DYNAMIC_DEPTH_BIAS);
+            }
         }
         let desc = D3D12_PIPELINE_STATE_STREAM_DESC { SizeInBytes: size_of_val(&stream.0[..]), pPipelineStateSubobjectStream: stream.0.as_mut_ptr().cast() };
         // (Whole parts in the layout the call asks for; what they point at, code, names, elements and the root signature, lives on until after it.)
@@ -2375,24 +2443,40 @@ fn blend(engine: &D3D12_BLEND_DESC, targets: &D3D12_RT_FORMAT_ARRAY) -> D3D12_BL
 
 /// Everything a pipeline is made of, in bytes: the same bytes are the same pipeline. The structures are taken apart without a rest, so
 /// that a field added to one of them is missed here by the compiler and not by the game.
+#[cfg(test)]
 pub(super) fn key(p: &Pipeline, quad: bool) -> Vec<u8> {
+    key_of(p, quad, false)
+}
+
+/// `listed`: the key of all that differ in their depth bias alone, which is no other pipeline's.
+fn key_of(p: &Pipeline, quad: bool, listed: bool) -> Vec<u8> {
     let mut out = Vec::with_capacity(if p.graphics.is_some() { 1024 } else { 38 });
-    key_into(p, quad, &mut out);
+    write_key(p, quad, listed, &mut out);
     out
 }
 
 /// Lookups and the drawn list need the same bytes, and only for the duration of the lookup.
 pub(super) fn with_key<T>(p: &Pipeline, quad: bool, read: impl FnOnce(&[u8]) -> T) -> T {
+    with_key_of(p, quad, false, read)
+}
+
+fn with_key_of<T>(p: &Pipeline, quad: bool, listed: bool, read: impl FnOnce(&[u8]) -> T) -> T {
     thread_local! {
         static KEY_BUF: RefCell<Vec<u8>> = RefCell::new(Vec::with_capacity(1024));
     }
     KEY_BUF.with_borrow_mut(|buf| {
-        key_into(p, quad, buf);
+        write_key(p, quad, listed, buf);
         read(buf)
     })
 }
 
 pub(super) fn key_into(p: &Pipeline, quad: bool, out: &mut Vec<u8>) {
+    write_key(p, quad, false, out);
+}
+
+fn write_key(p: &Pipeline, quad: bool, listed: bool, out: &mut Vec<u8>) {
+    /// Beside the number of forced samples, which is 16 at the most.
+    const LISTED: u32 = 1 << 31;
     out.clear();
     let Pipeline { compute, mesh, vertex, pixel, graphics, form } = p;
     out.push(u8::from(quad));
@@ -2426,11 +2510,11 @@ pub(super) fn key_into(p: &Pipeline, quad: bool, out: &mut Vec<u8>) {
         AntialiasedLineEnable,
         ForcedSampleCount,
         ConservativeRaster,
-    } = *rasterizer;
+    } = if listed { list_bias::without(*rasterizer) } else { *rasterizer };
     // (In our steps: what is on disk of a pipeline with another bias is not this one's.)
     let bias = depth_bias(*depth_format, DepthBias);
     w(&[FillMode.0, CullMode.0, FrontCounterClockwise.0, bias, DepthClipEnable.0, MultisampleEnable.0, AntialiasedLineEnable.0, ConservativeRaster.0].map(|v| v as u32));
-    w(&[DepthBiasClamp.to_bits(), SlopeScaledDepthBias.to_bits(), ForcedSampleCount]);
+    w(&[DepthBiasClamp.to_bits(), SlopeScaledDepthBias.to_bits(), if listed { ForcedSampleCount | LISTED } else { ForcedSampleCount }]);
     let D3D12_DEPTH_STENCIL_DESC1 { DepthEnable, DepthWriteMask, DepthFunc, StencilEnable, StencilReadMask, StencilWriteMask, FrontFace, BackFace, DepthBoundsTestEnable } = *depth;
     w(&[DepthEnable.0, DepthWriteMask.0, DepthFunc.0, StencilEnable.0, i32::from(StencilReadMask), i32::from(StencilWriteMask), DepthBoundsTestEnable.0].map(|v| v as u32));
     for face in [FrontFace, BackFace] {
@@ -2465,6 +2549,51 @@ pub(crate) mod tests {
     // -------------------------------------------------------------------
     // Without a card.
     // -------------------------------------------------------------------
+
+    /// Replay the startup lists without updating a user's history or driver cache.
+    #[test]
+    #[ignore = "TEQUILA_TEST_PACK, TEQUILA_TEST_LIST, TEQUILA_TEST_DRAWN and D3D12"]
+    fn pipeline_eh_catalog_and_first_demand() {
+        use super::super::{ahead, preload, prepare};
+        use crate::engine::pipeline_eh::unreachable_ui;
+        let path = std::path::PathBuf::from(std::env::var_os("TEQUILA_TEST_DRAWN").unwrap());
+        let pack = Arc::new(Pack::open(&real()).unwrap());
+        let mut all = created::pipelines(&created::real()).unwrap();
+        assert_eq!(all.iter().filter(|p| unreachable_ui(p, false)).count(), 25 * 33 + 40);
+        all.extend(created::pipelines(&path.with_file_name("created.bin")).unwrap_or_default());
+        all.extend(prepare::met(&pack).cloned());
+        let mut named = ahead::met_in(&std::fs::read(path).unwrap());
+        let history = named.len();
+        let frequent = ahead::often(ahead::OFTEN, &all, &named);
+        named.extend(frequent);
+        named.extend(ahead::rest_of_compute(prepare::alone(&pack), &named));
+        assert!(!named.iter().any(|(p, quad)| unreachable_ui(p, *quad)));
+        let fill = preload::likely(all, named.clone(), 14336 - named.len());
+        let began = Instant::now();
+        let deferred: Vec<_> = fill.iter().filter(|(p, quad)| unreachable_ui(p, *quad)).collect();
+        println!("history {history}, named {}, fill {}, unreachable {}, filter {:?}", named.len(), fill.len(), deferred.len(), began.elapsed());
+        assert!(!deferred.is_empty());
+
+        // No driver workers until the test explicitly consumes the demand.
+        let device = device().unwrap();
+        let pipelines = Pipelines::new(&device, pack, 0).unwrap();
+        let (of, quad) = deferred[0];
+        let ahead = std::thread::scope(|scope| {
+            std::thread::Builder::new().name("pc-ahead".into()).spawn_scoped(scope, || pipelines.prepare(of, *quad)).unwrap().join().unwrap()
+        });
+        let enabled = std::env::var_os("LARP_PIPELINE_EH").is_none() || larp_core::switch::on("LARP_PIPELINE_EH");
+        assert_eq!(pipelines.stats().waiting, u64::from(!enabled));
+        assert_eq!(ahead.asked.load(Ordering::Acquire), if enabled { NOT_ASKED } else { AHEAD });
+        for _ in 0..2 {
+            assert!(Arc::ptr_eq(&ahead, &pipelines.get(of, *quad)));
+        }
+        assert_eq!(pipelines.stats().waiting, 1);
+        let (made, background) = pipelines.shared.next(|| true).unwrap();
+        assert!(!background && Arc::ptr_eq(&ahead, &made));
+        pipelines.shared.make_one(&made, background);
+        assert!(made.state().is_some(), "{:?}", made.failed());
+        assert_eq!((pipelines.stats().made, pipelines.stats().waiting), (1, 0));
+    }
 
     /// What the pipelines the engine creates and no list has are like: how they differ from those of the list with the same programs.
     /// (`TEQUILA_TEST_KEPT`: folders of runs with `;` between.)
@@ -2622,7 +2751,7 @@ pub(crate) mod tests {
         let barrier = std::sync::Barrier::new(8);
         std::thread::scope(|scope| {
             let workers: Vec<_> = (0..8).map(|_| scope.spawn(|| {
-                let made = find_or_describe(&all, &of, false, true, |name| {
+                let made = find_or_describe(&all, &of, false, false, true, |name| {
                     barrier.wait();
                     assert_eq!(name, with_key(&of, false, |bytes| compiled::name(NAMELESS, bytes)));
                     Made::refused("test".into(), name)
@@ -2635,7 +2764,7 @@ pub(crate) mod tests {
         });
         let first = with_key(&of, false, |bytes| bytes.as_ptr());
         for shared in [true, false] {
-            let hit = find_or_describe(&all, &of, false, shared, |_| panic!("already present"));
+            let hit = find_or_describe(&all, &of, false, false, shared, |_| panic!("already present"));
             assert!(Arc::ptr_eq(&hit, &all.read().unwrap()[expected.as_slice()]));
         }
         with_key(&of, true, |bytes| {
@@ -2680,7 +2809,7 @@ pub(crate) mod tests {
     fn a_worker_cannot_claim_a_promoted_job_at_background_priority() {
         assert_eq!(worker_priority(true), THREAD_PRIORITY_BELOW_NORMAL);
         assert_eq!(worker_priority(false), THREAD_PRIORITY_ABOVE_NORMAL);
-        let made = Made::new(Arc::new(Plan { slot_entries: Vec::new(), system: None, reno4: None, stages: Vec::new(), dwords: 0 }), None, Rectangles::No, None, NAMELESS);
+        let made = Made::new(Arc::new(Plan { slot_entries: Vec::new(), slot_index: Default::default(), system: None, reno4: None, stages: Vec::new(), dwords: 0 }), None, Rectangles::No, None, NAMELESS);
         made.asked.store(AHEAD, Ordering::Release);
         // The background worker has popped the job, but the draw raises it before begin().
         assert_eq!(made.asked.fetch_max(NOW, Ordering::AcqRel), AHEAD);

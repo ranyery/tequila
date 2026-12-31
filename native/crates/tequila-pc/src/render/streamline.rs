@@ -24,6 +24,7 @@
 //! * `LARP_PC_FG_SAFE_RESUME=0`: use the old delay after an interruption. Failed constants or tags always disable generation.
 //! * `LARP_PC_SL_PRESENT_OPT=0`: a single long frame turns DLSS's pictures off for three presents, as any other interruption does.
 //! * `LARP_PC_SL_KEEP_ON_CUT=0`: a camera cut restarts DLSS's warmup for three presents instead of keeping DLSS-G on with a history reset.
+//! * `LARP_PC_FG_FILL_GAPS=1`: a late frame leaves no gap on the screen, also at a camera cut ([`super::gaps`]).
 //! * `LARP_FG_ONLY_GENERATED=1`: the engine's own pictures are not shown, to look at the others.
 //! Dynamic Streamline lookup (LARP_PC_STREAMLINE_IAT=0 for direct lookup) adapted from Ememas07/tequila (GPL-3.0-or-later).
 use std::collections::VecDeque;
@@ -98,6 +99,7 @@ struct Guid(u32, u16, u16, [u8; 8]);
 
 /// `sl::BaseStructure`.
 #[repr(C)]
+#[derive(Clone, Copy)]
 struct Base {
     next: *mut c_void,
     kind: Guid,
@@ -653,11 +655,15 @@ pub(super) fn buffers() -> u32 {
 /// them, the debug layer hears of it several times a second (`screen_menu_tests.rs`). What is drawn into a texture that is read, from a layout it does not
 /// have, is nobody's to foretell, up to a card that hangs.
 fn buffers_for(said: Option<&str>, card: Option<&str>) -> u32 {
-    let meters = card.is_some_and(|name| {
+    said.and_then(|v| v.trim().parse::<u32>().ok()).unwrap_or(if meters(card) { 2 } else { 3 }).clamp(2, 8)
+}
+
+/// Whether the card spaces the pictures itself.
+fn meters(card: Option<&str>) -> bool {
+    card.is_some_and(|name| {
         let name = name.to_ascii_uppercase();
         name.contains("GEFORCE RTX 50") || name.contains("BLACKWELL")
-    });
-    said.and_then(|v| v.trim().parse::<u32>().ok()).unwrap_or(if meters { 2 } else { 3 }).clamp(2, 8)
+    })
 }
 
 /// See [`SHOW_ONLY_GENERATED`].
@@ -768,7 +774,7 @@ pub(super) type GetProcAddressFn = unsafe extern "system" fn(windows_sys::Win32:
 // MFG Unlocker Dynamic hooks the main program's GetProcAddress, not the DLL's.
 // Use the existing reader of the original imports. The replacement import
 // directory in .pcdata can lie above a classic mod's reduced SizeOfImage.
-fn loader_slot(imports: &[larp_pe::ImportModule], size: u32) -> Option<u32> {
+pub(super) fn loader_slot(imports: &[larp_pe::ImportModule], size: u32) -> Option<u32> {
     imports.iter().filter(|module| {
         let dll = module.dll.to_ascii_lowercase();
         dll == "kernel32.dll" || dll.starts_with("api-ms-win-core-libraryloader-")
@@ -931,6 +937,7 @@ fn load(device: &ID3D12Device) -> Result<Api, String> {
         if result != RESULT_OK {
             return Err(support_error(result));
         }
+        super::gaps::before_the_device();
         // SAFETY: the renderer's device, which lives as long as the process.
         let result = unsafe { set_device(device.as_raw()) };
         if result != RESULT_OK {
@@ -962,6 +969,8 @@ fn load(device: &ID3D12Device) -> Result<Api, String> {
     if api.is_err() {
         // SAFETY: it has begun, and nobody has anything of it.
         unsafe { shutdown() };
+    } else {
+        super::gaps::start(device);
     }
     api
 }
@@ -1051,6 +1060,7 @@ pub(super) fn reflex_sleep(frame: u64) -> bool {
 /// A marker of frame `frame` (`PCLMarker`: from 0, its simulation begins, to 5, its present is over).
 pub(super) fn marker(kind: u32, frame: u64) -> bool {
     let Some((api, token)) = api().and_then(|api| Some((api, token(api, frame)?))) else { return false };
+    super::gaps::marks(kind);
     // SAFETY: one of its markers, and a token of its own.
     let result = unsafe { (api.pcl_set_marker)(kind, token) };
     said("slPCLSetMarker", result);
@@ -1121,14 +1131,22 @@ impl Constants {
             ..Default::default()
         }
     }
+
+    /// The same, told as a frame that goes on from the one before, if it says it does not. The library looks for cuts by itself too, but not with axes
+    /// that are not of length 1 (DLSS-G's guide, 20).
+    pub(super) fn over_a_cut(&self) -> Option<Constants> {
+        let half = |axis: [f32; 3]| axis.map(|v| v * 0.5);
+        (self.reset == 1).then(|| Constants { reset: 0, up: half(self.up), right: half(self.right), forward: half(self.forward), ..*self })
+    }
 }
 
 /// The camera of frame `frame`, and how its depth and its movements are to be read. Once for each.
 pub(super) fn set_constants(frame: u64, constants: &Constants) -> bool {
     let Some((api, token)) = api().and_then(|api| Some((api, token(api, frame)?))) else { return false };
     let viewport = viewport();
+    let bridged = super::gaps::bridge(constants);
     // SAFETY: filled structures that live for the call, and a token of its own.
-    let result = unsafe { (api.set_constants)(constants, token, &viewport) };
+    let result = unsafe { (api.set_constants)(bridged.as_ref().unwrap_or(constants), token, &viewport) };
     said("slSetConstants", result);
     result == RESULT_OK
 }

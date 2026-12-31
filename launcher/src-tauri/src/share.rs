@@ -29,10 +29,12 @@ const LOCAL_LAUNCH: &[&str] = &[
     "rdna2ShadowFix",
     "fsrFgMotion",
     "waterSparkles",
+    "memoryGovernor",
     "ultimateEdition",
     "viceCityPack",
     "mfgUnlocker",
     "xemfgStandalone",
+    "fgBeforeXemfg",
     "dlssInt8FgEngine",
     "allowDevUpdates",
     "debugVars",
@@ -40,6 +42,7 @@ const LOCAL_LAUNCH: &[&str] = &[
     "workersReviewed",
     "weatherFixReviewed",
     "consoleReviewed",
+    "devUpdatesReviewed",
 ];
 
 /// `settings.ini` keys tied to the monitor.

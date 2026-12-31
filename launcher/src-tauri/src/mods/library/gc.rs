@@ -5,7 +5,13 @@ use std::time::{Duration, SystemTime};
 /// Younger objects may belong to a change that is not listed yet.
 const GRACE: Duration = Duration::from_secs(10 * 60);
 pub(super) fn blobs(p: &Package, used: &mut Set<String>) {
-    used.extend(p.files.values().chain(p.defaults.values()).cloned());
+    used.extend(
+        p.files
+            .values()
+            .chain(p.defaults.values())
+            .chain(p.shared.values())
+            .cloned(),
+    );
 }
 /// Runs after a change that was made, so a failure only leaves objects behind.
 pub(super) fn collect(root: &Path) {

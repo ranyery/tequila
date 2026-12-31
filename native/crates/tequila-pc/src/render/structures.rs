@@ -542,7 +542,16 @@ pub(super) struct Build {
     geometries: Vec<D3D12_RAYTRACING_GEOMETRY_DESC>,
     notes: u64,
     /// Where on the bench its smaller size goes, and the engine's buffer for that.
-    size: Option<(u64, usize)>,
+    size: Option<(Size, usize)>,
+}
+
+/// The size the engine is told for a smaller copy.
+#[derive(Clone, Copy)]
+enum Size {
+    /// The card's answer, at this address on the bench.
+    Asked(u64),
+    /// Its full one, at this place in the tables' buffer ([`rays::Rays::kept_whole`]).
+    Whole(u64),
 }
 
 #[cfg(test)]
@@ -897,7 +906,13 @@ impl Recorder {
                     continue;
                 }
                 debug_assert!(room != 0);
-                list.CopyRaytracingAccelerationStructure(to, from, D3D12_RAYTRACING_ACCELERATION_STRUCTURE_COPY_MODE_COMPACT);
+                // (Told the full size, the engine makes that much room. Should it ever be less, a whole copy would write past it.)
+                let asked = r.rays.kept_whole(source.flags);
+                let whole = asked && r.rays.at(from).is_some_and(|(full, _)| full <= room);
+                let mode = if whole { D3D12_RAYTRACING_ACCELERATION_STRUCTURE_COPY_MODE_CLONE } else { D3D12_RAYTRACING_ACCELERATION_STRUCTURE_COPY_MODE_COMPACT };
+                list.CopyRaytracingAccelerationStructure(to, from, mode);
+                r.rays.counts.kept_whole.fetch_add(whole.into(), Relaxed);
+                r.rays.counts.no_room.fetch_add((asked && !whole).into(), Relaxed);
                 r.rays.made_small(from, to);
                 r.rays.counts.made_small.fetch_add(1, Relaxed);
             }
@@ -1151,6 +1166,9 @@ impl Recorder {
         let mut build = Build { to: job.to, of: job.of, again, instances, geometries: descriptors, notes: 0, size: None };
         let kept = if top { 4 * u64::from(job.of.count) } else { 4 * (geometries.len() as u64 + 2) + 36 * u64::from(triangles) };
         let is = Built { flags: job.of.wanted(), sum, small: again && before.is_some_and(|b| b.small) };
+        if is.small {
+            all.counts.small_updated.fetch_add(1, Relaxed);
+        }
         let same = before == Some(is);
         let place = if (reuse && again && !top) || (opt && same) { all.updated(job.to, is, kept, top) } else { all.built(job.to, is, kept, top) };
         all.set_update_scratch(job.to, update_scratch);
@@ -1241,7 +1259,15 @@ impl Recorder {
         }
         build.notes = bench.reserve(notes);
         if job.size_to != 0 {
-            build.size = Some((bench.reserve(8), job.size_to));
+            let size = if all.kept_whole(is.flags) {
+                let (at, to) = Self::room_in(r, &mut self.piece, 8, 8);
+                // SAFETY: room for it. The list copies it, so it still comes after what was in the engine's buffer before.
+                unsafe { to.cast::<u64>().write_unaligned(room) };
+                Size::Whole(at)
+            } else {
+                Size::Asked(bench.reserve(8))
+            };
+            build.size = Some((size, job.size_to));
         }
         batch.builds.push(build);
         if rays::cpu_opt2() && !opt {
@@ -1633,9 +1659,12 @@ impl Recorder {
                     SourceAccelerationStructureData: if b.again { b.to } else { 0 },
                     ScratchAccelerationStructureData: b.notes,
                 };
-                let size = b.size.map(|(at, _)| D3D12_RAYTRACING_ACCELERATION_STRUCTURE_POSTBUILD_INFO_DESC {
-                    DestBuffer: at,
-                    InfoType: D3D12_RAYTRACING_ACCELERATION_STRUCTURE_POSTBUILD_INFO_COMPACTED_SIZE,
+                let size = b.size.and_then(|(size, _)| match size {
+                    Size::Asked(at) => Some(D3D12_RAYTRACING_ACCELERATION_STRUCTURE_POSTBUILD_INFO_DESC {
+                        DestBuffer: at,
+                        InfoType: D3D12_RAYTRACING_ACCELERATION_STRUCTURE_POSTBUILD_INFO_COMPACTED_SIZE,
+                    }),
+                    Size::Whole(_) => None,
                 });
                 list.BuildRaytracingAccelerationStructure(&desc, size.as_ref().map(std::slice::from_ref));
             }
@@ -1648,7 +1677,7 @@ impl Recorder {
             }
             // The engine's processor reads the sizes some frames from now. Until then they say nothing.
             let mut copied = false;
-            for (at, object) in builds.iter().filter_map(|b| b.size) {
+            for (size, object) in builds.iter().filter_map(|b| b.size) {
                 let address = r.space.title_address(self.arguments_in(object, 0));
                 self.reach("a ray structure's size", address, 8);
                 self.answers_at(address, 8);
@@ -1659,7 +1688,10 @@ impl Recorder {
                     r.why("a structure's smaller size has nowhere to go");
                     continue;
                 };
-                list.CopyBufferRegion(buffer, to, &bench.buffer, at - bench.va, 8);
+                match size {
+                    Size::Asked(at) => list.CopyBufferRegion(buffer, to, &bench.buffer, at - bench.va, 8),
+                    Size::Whole(at) => list.CopyBufferRegion(buffer, to, &r.views.tables.resource, at, 8),
+                }
                 copied = true;
             }
             if copied {

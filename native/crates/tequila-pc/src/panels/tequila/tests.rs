@@ -154,7 +154,7 @@ fn reno4_reset_single_press_preserves_hdr_and_overlay() {
         assert!(saved.lines().any(|s| s == line), "{line} in {saved}");
     }
     let words = crate::reno4::constants(true, 446., 150., 203.).map(f32::from_bits);
-    assert_eq!(&words[..3], &[2., 446., 203.]);
+    assert_eq!(&words[..3], &[0., 446., 203.]);
     press(&mut menu, f1::TOGGLE);
     std::fs::remove_file(file).unwrap();
     std::fs::remove_dir(folder).unwrap();
@@ -256,6 +256,7 @@ fn f10_changes_the_pad_shortcut_live_and_the_camera_only_for_this_session() {
         (Bind::SquareDpadDown, "square_dpad_down"),
         (Bind::StickClicks, "stick_clicks"),
         (Bind::SteamGrip, "steam_grip"),
+        (Bind::TriangleDpadDown, "triangle_dpad_down"),
         (Bind::Off, "off"),
     ] {
         press(&mut menu, menu::CONFIRM);
@@ -701,7 +702,7 @@ fn the_mouse_turns_pages_and_changes_rows() {
 
 #[test]
 #[ignore = "requires a supported Radeon and driver"]
-fn anti_lag_session_switch_in_upscaling() {
+fn anti_lag_persists_in_upscaling() {
     let _one = settings::alone();
     let folder = folder("anti-lag");
     let file = folder.join("settings.ini");
@@ -724,6 +725,8 @@ fn anti_lag_session_switch_in_upscaling() {
     m.scroll();
     m.show();
     let original_state = render::antilag::requested().unwrap();
+    assert!(!original_state);
+    let mut driver = driver;
     for (key, confirm, expected) in [
         (menu::RIGHT, menu::BACK, original_state),
         (menu::RIGHT, menu::CONFIRM, !original_state),
@@ -733,11 +736,22 @@ fn anti_lag_session_switch_in_upscaling() {
         press(&mut m, key);
         press(&mut m, confirm);
         assert_eq!(render::antilag::requested(), Some(expected));
+        let saved = std::fs::read_to_string(&file).unwrap();
+        assert!(saved.contains("unchanged = 7"));
+        if confirm == menu::BACK {
+            assert_eq!(saved, original);
+        } else {
+            assert!(saved.contains(if expected { "amd_anti_lag2 = on" } else { "amd_anti_lag2 = off" }));
+            drop(driver);
+            render::antilag::request(!expected);
+            settings::load(file.clone());
+            driver = render::antilag::menu_test_driver();
+            assert_eq!(render::antilag::requested(), Some(expected));
+        }
     }
     press(&mut m, f1::TOGGLE);
     drop(driver);
     assert!(!m.rows().contains(&"amd_anti_lag2"));
-    assert_eq!(std::fs::read_to_string(&file).unwrap(), original);
     std::fs::remove_dir_all(folder).unwrap();
 }
 
@@ -875,7 +889,7 @@ fn f10_gives_the_overlay_another_key_and_passes_over_those_that_are_taken() {
     // Freed (default, F7, Off), it is to be had, and the camera's no more.
     next(&mut m, "first_person_key");
     next(&mut m, "first_person_key");
-    assert!(!crate::panels::first_person_key());
+    assert!(!crate::panels::is_first_person_key(0x76, 0));
     settings::choose("overlay_key", settings::named("overlay_key", "f6").unwrap()).unwrap();
     next(&mut m, "overlay_key");
     assert!(is(0x76));
@@ -885,7 +899,7 @@ fn f10_gives_the_overlay_another_key_and_passes_over_those_that_are_taken() {
     press(&mut m, f1::TOGGLE);
     std::fs::write(&file, "[picture]\n").unwrap();
     settings::load(file);
-    assert!(is(0x78) && crate::panels::first_person_key());
+    assert!(is(0x78) && crate::panels::is_first_person_key(0x76, 0));
     std::fs::remove_dir_all(folder).unwrap();
 }
 

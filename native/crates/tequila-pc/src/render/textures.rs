@@ -32,6 +32,9 @@ use super::space::{Space, Wants};
 use crate::d3d::err;
 use crate::title::get;
 
+#[path = "textures/spare.rs"]
+mod spare;
+
 pub(crate) const TARGET: u32 = 1;
 pub(crate) const DEPTH: u32 = 2;
 pub(crate) const UNORDERED: u32 = 4;
@@ -266,6 +269,8 @@ pub(crate) struct InPlace {
     /// So many copies were made, and so many were left out.
     copies: AtomicU32,
     left: AtomicU32,
+    /// So many of the copies a list for the compute queue made, of what that queue wrote. (One of the graphics queue need not find it.)
+    of_compute: AtomicU32,
     /// What was written last was left out ([`GRAPHICS`] or [`COMPUTE`]: by which queue; 0: it was not).
     owed: AtomicU8,
     /// [`InPlace::NOT_YET`], [`InPlace::SHOWN`] or [`InPlace::GIVEN_UP`].
@@ -410,6 +415,8 @@ pub(crate) struct Tex {
     used: AtomicU64,
     /// The last active world-play frame something used it.
     play_used: AtomicU64,
+    /// The engine let it go: it goes [`FRAMES`] later ([`Tex::still`]).
+    let_go: AtomicBool,
 }
 
 // SAFETY: D3D12 resources are free-threaded.
@@ -492,6 +499,12 @@ fn twin_format(format: u32, plane: u32) -> u32 {
 }
 
 impl Tex {
+    /// One that was remembered from a frame before, for a list that is recorded now. `None`: it is gone, or the engine let it go. Such a one is there
+    /// for [`FRAMES`] more, which the lists begun before need; one begun with it now may reach the card after that.
+    pub(super) fn still(of: &Weak<Tex>) -> Option<Arc<Tex>> {
+        of.upgrade().filter(|t| !t.let_go.load(Relaxed))
+    }
+
     pub(crate) fn depth(&self) -> bool {
         self.flags & DEPTH != 0
     }
@@ -763,6 +776,8 @@ struct Cards {
     share_casts: bool,
     sizes: AllocationSizes,
     copies: Option<Copies>,
+    /// `LARP_PC_TARGET_SPARE=0`: none.
+    spares: Option<spare::Spares>,
 }
 
 /// A texture of the title's in a format and with flags of the card's.
@@ -1002,10 +1017,17 @@ struct Index {
     bytes: u64,
 }
 
-/// One lock publishes both directions together. The secondary index never holds a texture alive.
-struct Live {
-    by_object: Map<usize, Arc<Tex>>,
-    index: Option<Index>,
+#[repr(align(64))]
+struct LiveShard(RwLock<Map<usize, Arc<Tex>>>);
+
+/// Sharded live-texture map. Hot reads (`of`, `get`, `still`, `id_of`, `fitting`) only lock
+/// one cache-line-padded shard and never touch `index`.
+///
+/// Lock order: a single shard lock is always acquired before `index`, and full-table scans
+/// visit shards one at a time without holding `index`.
+struct LiveTable {
+    shards: Box<[LiveShard]>,
+    index: RwLock<Option<Index>>,
 }
 
 enum Published {
@@ -1013,12 +1035,30 @@ enum Published {
     New { replaced: Option<Arc<Tex>> },
 }
 
-impl Live {
+impl LiveTable {
+    fn new(sharded: bool, indexed: bool) -> Self {
+        let count = if sharded { 32 } else { 1 };
+        let shards = (0..count).map(|_| LiveShard(RwLock::new(Map::default()))).collect();
+        Self { shards, index: RwLock::new(indexed.then(Index::default)) }
+    }
+
+    #[inline]
+    fn shard(&self, object: usize) -> &RwLock<Map<usize, Arc<Tex>>> {
+        let idx = (object.wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 59) & (self.shards.len() - 1);
+        &self.shards[idx].0
+    }
+
+    #[cfg(test)]
+    fn set_indexed(&mut self, indexed: bool) {
+        *self.index.get_mut().unwrap_or_else(|e| e.into_inner()) = indexed.then(Index::default);
+    }
+
     // A concurrent creation may have won while the driver was working. Reuse
     // the probe under the write lock for both that check and publication.
-    fn publish(&mut self, object: usize, tex: &Arc<Tex>, opt2: bool) -> Published {
+    fn publish(&self, object: usize, tex: &Arc<Tex>, opt2: bool) -> Published {
+        let mut by_object = self.shard(object).write().unwrap_or_else(|e| e.into_inner());
         let before = if opt2 {
-            match self.by_object.entry(object) {
+            match by_object.entry(object) {
                 Entry::Occupied(e) if e.get().fits(&tex.title) => return Published::Already(e.get().clone()),
                 Entry::Occupied(mut e) => Some(e.insert(tex.clone())),
                 Entry::Vacant(e) => {
@@ -1027,12 +1067,12 @@ impl Live {
                 }
             }
         } else {
-            if let Some(first) = self.by_object.get(&object).filter(|t| t.fits(&tex.title)) {
+            if let Some(first) = by_object.get(&object).filter(|t| t.fits(&tex.title)) {
                 return Published::Already(first.clone());
             }
-            self.by_object.insert(object, tex.clone())
+            by_object.insert(object, tex.clone())
         };
-        if let Some(index) = &mut self.index {
+        if let Some(index) = &mut *self.index.write().unwrap_or_else(|e| e.into_inner()) {
             if let Some(old) = &before {
                 index.objects.remove(&old.id);
                 index.bytes -= old.bytes();
@@ -1043,23 +1083,121 @@ impl Live {
         Published::New { replaced: before }
     }
 
-    fn remove(&mut self, object: usize, id: u32, opt2: bool) -> Option<Arc<Tex>> {
+    fn remove(&self, object: usize, id: u32, opt2: bool) -> Option<Arc<Tex>> {
+        let mut by_object = self.shard(object).write().unwrap_or_else(|e| e.into_inner());
         let tex = if opt2 {
-            match self.by_object.entry(object) {
+            match by_object.entry(object) {
                 Entry::Occupied(e) if e.get().id == id => e.remove(),
                 _ => return None,
             }
         } else {
-            if self.by_object.get(&object)?.id != id {
+            if by_object.get(&object)?.id != id {
                 return None;
             }
-            self.by_object.remove(&object)?
+            by_object.remove(&object)?
         };
-        if let Some(index) = &mut self.index {
+        if let Some(index) = &mut *self.index.write().unwrap_or_else(|e| e.into_inner()) {
             index.objects.remove(&id);
             index.bytes -= tex.bytes();
         }
         Some(tex)
+    }
+
+    fn add_bytes(&self, bytes: u64) {
+        if let Some(index) = &mut *self.index.write().unwrap_or_else(|e| e.into_inner()) {
+            index.bytes += bytes;
+        }
+    }
+
+    fn sub_bytes(&self, bytes: u64) {
+        if let Some(index) = &mut *self.index.write().unwrap_or_else(|e| e.into_inner()) {
+            index.bytes -= bytes;
+        }
+    }
+
+    fn attach_lamps(&self, t: &Tex, history: Option<LampHistory>, on_attach: impl FnOnce(&LampHistory)) {
+        let mut guard = self.index.write().unwrap_or_else(|e| e.into_inner());
+        if let Some(index) = guard.as_mut() {
+            if !index.objects.contains_key(&t.id) || t.lamps.get().is_some() {
+                return;
+            }
+            if let Some(h) = &history {
+                on_attach(h);
+                index.bytes += h.bytes;
+            }
+            _ = t.lamps.set(history);
+            return;
+        }
+        drop(guard);
+        // No secondary index: verify liveness across shards one at a time (never holding index).
+        let is_live = self.shards.iter().any(|s| s.0.read().unwrap_or_else(|e| e.into_inner()).values().any(|l| l.id == t.id));
+        if !is_live || t.lamps.get().is_some() {
+            return;
+        }
+        // OnceLock::set guarantees at most one winner even if two threads race without index.
+        if t.lamps.set(history).is_ok()
+            && let Some(Some(h)) = t.lamps.get()
+        {
+            on_attach(h);
+        }
+    }
+
+    fn remove_if(&self, object: usize, id: u32, opt2: bool, pred: impl FnOnce(&Arc<Tex>) -> bool) -> Option<Arc<Tex>> {
+        let mut by_object = self.shard(object).write().unwrap_or_else(|e| e.into_inner());
+        if !by_object.get(&object).is_some_and(|t| t.id == id && pred(t)) {
+            return None;
+        }
+        let tex = if opt2 {
+            match by_object.entry(object) {
+                Entry::Occupied(e) if e.get().id == id => e.remove(),
+                _ => return None,
+            }
+        } else {
+            by_object.remove(&object)?
+        };
+        if let Some(index) = &mut *self.index.write().unwrap_or_else(|e| e.into_inner()) {
+            index.objects.remove(&id);
+            index.bytes -= tex.bytes();
+        }
+        Some(tex)
+    }
+
+    fn numbered(&self, id: u32) -> Option<Arc<Tex>> {
+        let indexed = {
+            let guard = self.index.read().unwrap_or_else(|e| e.into_inner());
+            guard.as_ref().map(|index| index.objects.get(&id).copied())
+        };
+        match indexed {
+            Some(Some(object)) => {
+                let by_object = self.shard(object).read().unwrap_or_else(|e| e.into_inner());
+                by_object.get(&object).filter(|t| t.id == id).cloned()
+            }
+            Some(None) => None,
+            None => {
+                for shard in &self.shards {
+                    let by_object = shard.0.read().unwrap_or_else(|e| e.into_inner());
+                    if let Some(t) = by_object.values().find(|t| t.id == id) {
+                        return Some(t.clone());
+                    }
+                }
+                None
+            }
+        }
+    }
+
+    fn bytes_there(&self) -> u64 {
+        {
+            let guard = self.index.read().unwrap_or_else(|e| e.into_inner());
+            if let Some(index) = guard.as_ref() {
+                return index.bytes;
+            }
+        }
+        let mut total = 0u64;
+        for shard in &self.shards {
+            let by_object = shard.0.read().unwrap_or_else(|e| e.into_inner());
+            total += by_object.values().map(|t| t.bytes()).sum::<u64>();
+        }
+        total
     }
 }
 
@@ -1167,7 +1305,7 @@ pub(crate) struct Textures {
     opt2: bool,
     /// None when disabled or when making test textures unrelated to the engine.
     trackers: Option<usize>,
-    live: RwLock<Live>,
+    live: LiveTable,
     /// Objects of textures the card writes, by the address of their memory: the last that was made there, and the reverse map.
     targets: RwLock<Map<u64, usize>>,
     address_of: RwLock<Map<usize, u64>>,
@@ -1176,7 +1314,7 @@ pub(crate) struct Textures {
     next: AtomicU32,
     /// Those with a place in the title's memory ([`Tex::in_place`]) that the frame's lists wrote so far.
     wrote: Mutex<Vec<Arc<Tex>>>,
-    /// Those somebody asked for after a copy on the compute queue was left out: whether a frame ended since, and how many copies there were.
+    /// Those somebody asked for after a copy on the compute queue was left out: whether a frame ended since, and how many copies that queue had made.
     late: Mutex<Vec<(Arc<Tex>, bool, u32)>>,
     /// Of how many the log heard ([`TOLD`]).
     told: AtomicU32,
@@ -1303,11 +1441,12 @@ impl Textures {
         let device: ID3D12Device10 = device.cast().map_err(err("the device is no ID3D12Device10"))?;
         let share_casts = on("LARP_PC_TEXTURES_CASTS");
         let copies = if on("LARP_PC_TEX_HITCH_OPT") { Copies::new(device.clone(), share_casts) } else { None };
+        let spares = if spare::Spares::wanted() { spare::Spares::new(&device) } else { None };
         Ok(Textures {
-            cards: Cards { stand_in, one_queue: false, device, share_casts, sizes: AllocationSizes::default(), copies },
+            cards: Cards { stand_in, one_queue: false, device, share_casts, sizes: AllocationSizes::default(), copies, spares },
             opt2: on("LARP_PC_TEXTURES_OPT2"),
             trackers: None,
-            live: RwLock::new(Live { by_object: Map::default(), index: on("LARP_PC_TEXTURES_INDEX").then(Index::default) }),
+            live: LiveTable::new(on("LARP_PC_TEX_SHARD_OPT"), on("LARP_PC_TEXTURES_INDEX")),
             targets: RwLock::default(),
             address_of: RwLock::default(),
             copied: RwLock::default(),
@@ -1436,26 +1575,34 @@ impl Textures {
         let desc = |format: u32, flags: u32| description(&title, format, flags);
         // (Not the twins of depth, which are neither.)
         let near = |flags: u32| self.cards.one_queue && flags & (TARGET | DEPTH) != 0;
+        let clear = |format, flags, list: &[DXGI_FORMAT]| value.and_then(|v| clear_format(format, flags, list).map(|fmt| D3D12_CLEAR_VALUE { Format: fmt, Anonymous: v }));
+        let layout = |flags: u32| if near(flags) { D3D12_BARRIER_LAYOUT_DIRECT_QUEUE_COMMON } else { D3D12_BARRIER_LAYOUT_COMMON };
         let create = |format, flags, list: &[DXGI_FORMAT]| {
-            let cv = value.and_then(|v| clear_format(format, flags, list).map(|fmt| D3D12_CLEAR_VALUE { Format: fmt, Anonymous: v }));
-            let layout = if near(flags) { D3D12_BARRIER_LAYOUT_DIRECT_QUEUE_COMMON } else { D3D12_BARRIER_LAYOUT_COMMON };
-            committed(&self.cards.device, &desc(format, flags), layout, list, cv.as_ref(), false)
+            committed(&self.cards.device, &desc(format, flags), layout(flags), list, clear(format, flags, list).as_ref(), false)
         };
         let copies = self.cards.copies.as_ref().filter(|_| flags == 0 && title.samples == 1);
         let original = desc(format, flags);
+        let spares = self.cards.spares.as_ref().filter(|_| flags & (TARGET | DEPTH | UNORDERED) != 0);
+        let spares = spares.map(|s| (s, spare::Recipe::new(original, layout(flags), list.clone(), clear(format, flags, &list))));
+        let ready = match (copies, &spares) {
+            (Some(copies), _) => copies.take(&original).map(|ready| (ready.resource, ready.bytes)),
+            (_, Some((spares, recipe))) => spares.take(recipe),
+            _ => None,
+        };
         let mut used = format;
         let mut prepared_bytes = None;
-        let mut made = match copies.and_then(|copies| copies.take(&original)) {
-            Some(ready) => {
+        let mut made = match ready {
+            Some((resource, bytes)) => {
                 // The producer received the size of this exact description on
                 // this device. Even a cache hit would take a read lock and hash it.
-                prepared_bytes = self.opt2.then_some(ready.bytes);
-                Ok(Some(ready.resource))
+                prepared_bytes = self.opt2.then_some(bytes);
+                Ok(Some(resource))
             }
             None => card::again(|| create(format, flags, &list), || self.give_back()),
         };
         // Never predict a cast list that was refused. The ordinary fallback below stays synchronous.
-        let refill = copies.filter(|_| matches!(made, Ok(Some(_))));
+        let as_asked = matches!(made, Ok(Some(_)));
+        let refill = copies.filter(|_| as_asked);
         if !matches!(made, Ok(Some(_))) && !casts.is_empty() {
             // Typeless shows as all of its family; only what other families read is lost.
             casts = Cow::Borrowed(&[]);
@@ -1470,6 +1617,10 @@ impl Textures {
         let own_bytes = prepared_bytes.unwrap_or_else(|| self.size(&title, used, flags));
         if let Some(copies) = refill {
             copies.request(original, own_bytes);
+        }
+        // (What the engine makes while it starts is one of a kind, or all of the kind at once.)
+        if let Some((spares, recipe)) = spares.filter(|_| as_asked && self.frame.load(Relaxed) >= REST_START) {
+            spares.ask(recipe, own_bytes);
         }
         let planes = if matches!(used, 19 | 44) { 2 } else { 1 };
         // (24-bit depth is copied to and from nothing else; the console has none.)
@@ -1515,6 +1666,7 @@ impl Textures {
             rests: false,
             used: AtomicU64::new(0),
             play_used: AtomicU64::new(self.play_frame.load(Relaxed)),
+            let_go: AtomicBool::new(false),
         };
         self.name(&tex, std::iter::once(&tex.resource));
         if let Some(twins) = tex.twins() {
@@ -1545,6 +1697,9 @@ impl Textures {
     fn give_back(&self) {
         if let Some(copies) = &self.cards.copies {
             copies.release();
+        }
+        if let Some(spares) = &self.cards.spares {
+            spares.release();
         }
         if let Some(drops) = &self.drops {
             drops.drain();
@@ -1593,23 +1748,10 @@ impl Textures {
         let title = Shape { mips: 1, ..t.title };
         let bytes = self.size(&title, format, UNORDERED);
         let history = if bytes > MOST { None } else { self.make_history(&title, format).map(|resource| LampHistory { resource, bytes }) };
-        let mut live = self.live.write().unwrap_or_else(|e| e.into_inner());
-        let is_live = match &live.index {
-            Some(index) => index.objects.contains_key(&t.id),
-            None => live.by_object.values().any(|l| l.id == t.id),
-        };
-        // (Another recorder may have been faster, or the engine gave the texture up: its bytes stay what they are then.)
-        if !is_live || t.lamps.get().is_some() {
-            return;
-        }
-        if let Some(h) = &history {
+        self.live.attach_lamps(t, history, |h| {
             self.name(t, std::iter::once(&h.resource));
             self.counts.bytes.fetch_add(h.bytes, Relaxed);
-            if let Some(index) = &mut live.index {
-                index.bytes += h.bytes;
-            }
-        }
-        _ = t.lamps.set(history);
+        });
     }
 
     /// (Fresh from the system it is all noughts, which is no frame's.)
@@ -1682,15 +1824,13 @@ impl Textures {
         self.name(t, twins.all());
         self.counts.bytes.fetch_add(twins.bytes, Relaxed);
         {
-            let mut live = self.live.write().unwrap_or_else(|e| e.into_inner());
-            if live.by_object.get(&object).is_none_or(|l| l.id != t.id) {
+            let by_object = self.live.shard(object).write().unwrap_or_else(|e| e.into_inner());
+            if by_object.get(&object).is_none_or(|l| l.id != t.id) {
                 // (The engine gave the texture up meanwhile. Nobody has seen these.)
                 self.counts.given_up.fetch_add(twins.bytes, Relaxed);
                 return false;
             }
-            if let Some(index) = &mut live.index {
-                index.bytes += twins.bytes;
-            }
+            self.live.add_bytes(twins.bytes);
             *b.twins.write().unwrap_or_else(|e| e.into_inner()) = Some(twins);
         }
         b.refused.store(0, Relaxed);
@@ -1713,8 +1853,8 @@ impl Textures {
         let _making = b.making.try_lock().ok()?;
         let now = self.frame.load(Relaxed);
         let twins = {
-            let mut live = self.live.write().unwrap_or_else(|e| e.into_inner());
-            live.by_object.get(&object).filter(|l| l.id == t.id)?;
+            let by_object = self.live.shard(object).write().unwrap_or_else(|e| e.into_inner());
+            by_object.get(&object).filter(|l| l.id == t.id)?;
             let mut twins = b.twins.write().unwrap_or_else(|e| e.into_inner());
             // (A recorder that named them in a barrier holds them, and gets no others before it is through.)
             twins.as_ref().filter(|t| Arc::strong_count(t) == 1)?;
@@ -1724,9 +1864,7 @@ impl Textures {
                 return None;
             }
             let twins = twins.take()?;
-            if let Some(index) = &mut live.index {
-                index.bytes -= twins.bytes;
-            }
+            self.live.sub_bytes(twins.bytes);
             twins
         };
         if let Some(tell) = self.turned.get() {
@@ -1764,14 +1902,15 @@ impl Textures {
         if !tight {
             return;
         }
-        let mut idle: Vec<(u64, usize, Arc<Tex>)> = {
-            let live = self.live.read().unwrap_or_else(|e| e.into_inner());
+        let mut idle: Vec<(u64, usize, Arc<Tex>)> = Vec::new();
+        for shard in &self.live.shards {
+            let by_object = shard.0.read().unwrap_or_else(|e| e.into_inner());
             let of = |(&object, t): (&usize, &Arc<Tex>)| {
                 let b = t.beside.as_ref().filter(|b| b.ready.load(Relaxed) && b.is_idle(now))?;
                 Some((b.used.load(Relaxed), object, t.clone()))
             };
-            live.by_object.iter().filter_map(of).collect()
-        };
+            idle.extend(by_object.iter().filter_map(of));
+        }
         idle.sort_unstable_by_key(|&(used, object, _)| (used, object));
         let (mut count, mut bytes) = (0, 0);
         for (_, object, t) in idle {
@@ -1843,6 +1982,7 @@ impl Textures {
             name: Name::of(object),
             copies: AtomicU32::new(0),
             left: AtomicU32::new(0),
+            of_compute: AtomicU32::new(0),
             owed: AtomicU8::new(0),
             stage: AtomicU8::new(InPlace::NOT_YET),
             waited: AtomicU8::new(0),
@@ -1855,7 +1995,7 @@ impl Textures {
     /// before goes.)
     pub(crate) fn fitting(&self, object: usize, words: &[u32; 14]) -> Option<Arc<Tex>> {
         // (Writing a view of it is no use of it.)
-        let t = self.live.read().unwrap_or_else(|e| e.into_inner()).by_object.get(&object).cloned()?;
+        let t = self.live.shard(object).read().unwrap_or_else(|e| e.into_inner()).get(&object).cloned()?;
         self.check_fit(object, words, t)
     }
 
@@ -1877,8 +2017,8 @@ impl Textures {
     pub(crate) fn of(&self, object: usize, words: &[u32; 14]) -> Option<Arc<Tex>> {
         let shape = Shape::of(words);
         {
-            let live = self.live.read().unwrap_or_else(|e| e.into_inner());
-            if let Some(t) = live.by_object.get(&object).filter(|t| t.fits(&shape)) {
+            let by_object = self.live.shard(object).read().unwrap_or_else(|e| e.into_inner());
+            if let Some(t) = by_object.get(&object).filter(|t| t.fits(&shape)) {
                 // (Marked under the lock, so that [`Self::rest`] sees it.)
                 self.used(t);
                 return Some(t.clone());
@@ -1922,7 +2062,7 @@ impl Textures {
                 let t = Arc::new(t);
                 #[cfg(test)]
                 tests::MEANWHILE.take().into_iter().for_each(|f| f());
-                let published = self.live.write().unwrap_or_else(|e| e.into_inner()).publish(object, &t, self.opt2);
+                let published = self.live.publish(object, &t, self.opt2);
                 let before = match published {
                     Published::Already(first) => {
                         // (Nobody has seen this one.)
@@ -2023,7 +2163,7 @@ impl Textures {
 
     /// Texture `id` is an object's no longer: it goes as said above. (The object may have another by now.)
     fn released(&self, object: usize, id: u32) {
-        let removed = self.live.write().unwrap_or_else(|e| e.into_inner()).remove(object, id, self.opt2);
+        let removed = self.live.remove(object, id, self.opt2);
         if let Some(t) = removed {
             self.counts.released.fetch_add(1, Relaxed);
             self.retire(t);
@@ -2069,11 +2209,13 @@ impl Textures {
         std::mem::take(&mut *self.wrote.lock().unwrap_or_else(|e| e.into_inner()))
     }
 
-    /// The rows of one of them are on their way to the title's memory.
-    pub(super) fn brought(&self, t: &Tex) {
-        if let Some(p) = &t.in_place
-            && p.copies.fetch_add(1, Relaxed) == 0
-        {
+    /// The rows of one of them are on their way to the title's memory, in a list for `queue`.
+    pub(super) fn brought(&self, t: &Tex, queue: u8) {
+        let Some(p) = &t.in_place else { return };
+        if queue == COMPUTE {
+            p.of_compute.fetch_add(1, Relaxed);
+        }
+        if p.copies.fetch_add(1, Relaxed) == 0 {
             self.tell(t, "the first copy", p);
         }
     }
@@ -2109,7 +2251,7 @@ impl Textures {
     /// this frame is through.
     pub(super) fn once_more(&self, t: &Arc<Tex>) {
         if let Some(p) = &t.in_place {
-            self.late.lock().unwrap_or_else(|e| e.into_inner()).push((t.clone(), false, p.copies.load(Relaxed)));
+            self.late.lock().unwrap_or_else(|e| e.into_inner()).push((t.clone(), false, p.of_compute.load(Relaxed)));
         }
     }
 
@@ -2117,7 +2259,7 @@ impl Textures {
         match p.owed.swap(0, SeqCst) {
             0 => {}
             // (A list of that queue may write it at the frame's end, and the copy is on the other one: see `Recorder::put_in_place`.)
-            COMPUTE => self.late.lock().unwrap_or_else(|e| e.into_inner()).push((t.clone(), false, p.copies.load(Relaxed))),
+            COMPUTE => self.late.lock().unwrap_or_else(|e| e.into_inner()).push((t.clone(), false, p.of_compute.load(Relaxed))),
             _ => self.wrote(vec![t.clone()]),
         }
     }
@@ -2125,9 +2267,10 @@ impl Textures {
     /// The frame's end: which of those that were written since the last one are copied now. The others are left out.
     pub(crate) fn choose(&self) {
         let mut due = Vec::new();
-        self.late.lock().unwrap_or_else(|e| e.into_inner()).retain_mut(|(t, ended, copies)| {
-            // (One that was written again since, by a list that knew of it, is there; one that was given up is nobody's.)
-            let still = t.in_place.as_ref().is_some_and(|p| !p.given_up() && p.copies.load(Relaxed) == *copies);
+        self.late.lock().unwrap_or_else(|e| e.into_inner()).retain_mut(|(t, ended, of_compute)| {
+            // (One that the compute queue wrote again since, with a list that knew of it, is there; one that was given up is nobody's. A copy on the
+            // graphics queue says nothing: it may have come before what the compute queue wrote.)
+            let still = t.in_place.as_ref().is_some_and(|p| !p.given_up() && p.of_compute.load(Relaxed) == *of_compute);
             if still && *ended {
                 due.push(t.clone());
             }
@@ -2163,6 +2306,7 @@ impl Textures {
     }
 
     fn retire(&self, t: Arc<Tex>) {
+        t.let_go.store(true, Relaxed);
         if let Some(p) = &t.in_place {
             // (Nobody reads it there any more, and by the frame's end the memory may be somebody else's.)
             self.wrote.lock().unwrap_or_else(|e| e.into_inner()).retain(|o| o.id != t.id);
@@ -2286,7 +2430,7 @@ impl Textures {
     /// The texture of an object, if it has one.
     #[inline]
     pub(crate) fn get(&self, object: usize) -> Option<Arc<Tex>> {
-        self.live.read().unwrap_or_else(|e| e.into_inner()).by_object.get(&object).inspect(|t| self.used(t)).cloned()
+        self.live.shard(object).read().unwrap_or_else(|e| e.into_inner()).get(&object).inspect(|t| self.used(t)).cloned()
     }
 
     /// Something uses it in this frame.
@@ -2384,30 +2528,28 @@ impl Textures {
         };
         let now_play = self.play_frame.load(Relaxed);
         let base_rest = cold_base_rest(tight_card, pressure);
-        let mut candidates: Vec<(usize, Arc<Tex>, u64, u64)> = {
-            let live = self.live.read().unwrap_or_else(|e| e.into_inner());
+        let mut candidates: Vec<(usize, Arc<Tex>, u64, u64)> = Vec::new();
+        for shard in &self.live.shards {
+            let by_object = shard.0.read().unwrap_or_else(|e| e.into_inner());
             let copied = self.copied.read().unwrap_or_else(|e| e.into_inner());
             let meta = self.cold_meta.lock().unwrap_or_else(|e| e.into_inner());
-            live.by_object
-                .iter()
-                .filter_map(|(&object, t)| {
-                    if !t.in_alias_pool || t.in_place.is_some() || t.presented.load(Relaxed) {
-                        return None;
-                    }
-                    let bytes = t.bytes();
-                    if bytes < COLD_MIN_BYTES || (t.address != 0 && copied.get(&t.address) == Some(&object)) {
-                        return None;
-                    }
-                    let m = meta.get(&object).copied().unwrap_or_default();
-                    if m.pinned && !short {
-                        return None;
-                    }
-                    let rest_needed = base_rest << m.returns.min(3);
-                    let touched = self.last_touched(t);
-                    (now_play.saturating_sub(touched) >= rest_needed).then_some((object, t.clone(), bytes, now_play.saturating_sub(rest_needed)))
-                })
-                .collect()
-        };
+            candidates.extend(by_object.iter().filter_map(|(&object, t)| {
+                if !t.in_alias_pool || t.in_place.is_some() || t.presented.load(Relaxed) {
+                    return None;
+                }
+                let bytes = t.bytes();
+                if bytes < COLD_MIN_BYTES || (t.address != 0 && copied.get(&t.address) == Some(&object)) {
+                    return None;
+                }
+                let m = meta.get(&object).copied().unwrap_or_default();
+                if m.pinned && !short {
+                    return None;
+                }
+                let rest_needed = base_rest << m.returns.min(3);
+                let touched = self.last_touched(t);
+                (now_play.saturating_sub(touched) >= rest_needed).then_some((object, t.clone(), bytes, now_play.saturating_sub(rest_needed)))
+            }));
+        }
         if candidates.is_empty() {
             return 0;
         }
@@ -2417,17 +2559,8 @@ impl Textures {
             if freed >= cap_bytes || excess == 0 || count >= batch_limit {
                 break;
             }
-            let evicted = {
-                let mut live = self.live.write().unwrap_or_else(|e| e.into_inner());
-                let still_cold = live
-                    .by_object
-                    .get(&object)
-                    .is_some_and(|t| t.id == candidate.id && !t.presented.load(Relaxed) && self.last_touched(t) <= max_touched);
-                if !still_cold {
-                    continue;
-                }
-                let Some(t) = live.remove(object, candidate.id, self.opt2) else { continue };
-                t
+            let Some(evicted) = self.live.remove_if(object, candidate.id, self.opt2, |t| !t.presented.load(Relaxed) && self.last_touched(t) <= max_touched) else {
+                continue;
             };
             {
                 let mut meta = self.cold_meta.lock().unwrap_or_else(|e| e.into_inner());
@@ -2452,7 +2585,7 @@ impl Textures {
 
     /// Whether the object's texture is still the one with this number. (No use of it.)
     pub(crate) fn still(&self, object: usize, id: u32) -> bool {
-        self.live.read().unwrap_or_else(|e| e.into_inner()).by_object.get(&object).is_some_and(|t| t.id == id)
+        self.live.shard(object).read().unwrap_or_else(|e| e.into_inner()).get(&object).is_some_and(|t| t.id == id)
     }
 
     /// Gives back the large targets nothing has used for [`REST_IDLE`] frames. Their objects stay the engine's, and [`Self::of`] makes them anew.
@@ -2467,15 +2600,16 @@ impl Textures {
             if !idle(&t) {
                 return true;
             }
-            let mut live = self.live.write().unwrap_or_else(|e| e.into_inner());
-            if !live.by_object.get(object).is_some_and(|o| o.id == t.id) {
+            let by_object = self.live.shard(*object).read().unwrap_or_else(|e| e.into_inner());
+            if !by_object.get(object).is_some_and(|o| o.id == t.id) {
                 return false;
             }
+            drop(by_object);
             // (Somebody may have asked for it just now.)
             if !idle(&t) {
                 return true;
             }
-            let Some(t) = live.remove(*object, t.id, self.opt2) else { return false };
+            let Some(t) = self.live.remove(*object, t.id, self.opt2) else { return false };
             due.push((*object, t));
             false
         });
@@ -2499,7 +2633,7 @@ impl Textures {
     #[inline]
     pub(super) fn id_of(&self, object: usize) -> Option<u32> {
         if self.opt2 {
-            self.live.read().unwrap_or_else(|e| e.into_inner()).by_object.get(&object).map(|t| t.id)
+            self.live.shard(object).read().unwrap_or_else(|e| e.into_inner()).get(&object).map(|t| t.id)
         } else {
             self.get(object).map(|t| t.id)
         }
@@ -2600,22 +2734,22 @@ impl Textures {
 
     /// Every texture there is, for the debug view.
     pub(crate) fn all(&self) -> Vec<(usize, Arc<Tex>)> {
-        self.live.read().unwrap_or_else(|e| e.into_inner()).by_object.iter().map(|(&o, t)| (o, t.clone())).collect()
+        let mut out = Vec::new();
+        for shard in &self.live.shards {
+            let by_object = shard.0.read().unwrap_or_else(|e| e.into_inner());
+            out.extend(by_object.iter().map(|(&o, t)| (o, t.clone())));
+        }
+        out
     }
 
     /// The one with this number.
     pub(super) fn numbered(&self, id: u32) -> Option<Arc<Tex>> {
-        let live = self.live.read().unwrap_or_else(|e| e.into_inner());
-        match &live.index {
-            Some(index) => live.by_object.get(index.objects.get(&id)?).cloned(),
-            None => live.by_object.values().find(|t| t.id == id).cloned(),
-        }
+        self.live.numbered(id)
     }
 
     /// The bytes of those that are there.
     pub(super) fn bytes_there(&self) -> u64 {
-        let live = self.live.read().unwrap_or_else(|e| e.into_inner());
-        live.index.as_ref().map_or_else(|| live.by_object.values().map(|t| t.bytes()).sum(), |index| index.bytes)
+        self.live.bytes_there()
     }
 
     pub(crate) fn line(&self) -> String {
@@ -2627,22 +2761,28 @@ impl Textures {
         const MIB: f64 = (1 << 20) as f64;
         let (mut targets, mut depth, mut unordered, mut twins, mut in_place) = (0, 0, 0, 0, 0);
         let (mut may, mut have, mut twin_bytes) = (0, 0, 0);
-        let (there, bytes) = self.live.read().unwrap_or_else(|e| e.into_inner()).by_object.values().fold((0, 0), |(n, all), t| {
-            targets += usize::from(t.title.flags & TARGET != 0);
-            depth += usize::from(t.depth());
-            unordered += usize::from(t.title.flags & UNORDERED != 0);
-            may += usize::from(t.has_beside());
-            if let Some(both) = t.twins() {
-                have += 1;
-                twins += both.all().count();
-                twin_bytes += both.bytes;
+        let (mut there, mut bytes) = (0usize, 0u64);
+        for shard in &self.live.shards {
+            let by_object = shard.0.read().unwrap_or_else(|e| e.into_inner());
+            for t in by_object.values() {
+                targets += usize::from(t.title.flags & TARGET != 0);
+                depth += usize::from(t.depth());
+                unordered += usize::from(t.title.flags & UNORDERED != 0);
+                may += usize::from(t.has_beside());
+                if let Some(both) = t.twins() {
+                    have += 1;
+                    twins += both.all().count();
+                    twin_bytes += both.bytes;
+                }
+                in_place += usize::from(t.in_place.is_some());
+                there += 1;
+                bytes += t.bytes();
             }
-            in_place += usize::from(t.in_place.is_some());
-            (n + 1, all + t.bytes())
-        });
-        let ahead = self.cards.copies.as_ref().map_or_else(String::new, |copies| {
+        }
+        let mut ahead = self.cards.copies.as_ref().map_or_else(String::new, |copies| {
             format!("; {} copy destinations prepared, {} used", copies.made.load(Relaxed), copies.hits.load(Relaxed))
         });
+        ahead.extend(self.cards.spares.as_ref().map(spare::Spares::line));
         let leaving: u64 = self.idle.lock().unwrap_or_else(|e| e.into_inner()).iter().map(|(_, t)| t.bytes).sum();
         let held: Vec<_> = self.held.lock().unwrap_or_else(|e| e.into_inner()).iter().filter_map(|h| h.tex.upgrade()).collect();
         let held_bytes: u64 = held.iter().map(|t| t.bytes()).sum();
@@ -2712,7 +2852,7 @@ mod tests {
         pub(super) static MEANWHILE: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
     }
 
-    fn words(dimension: u32, width: u32, height: u32, depth: u32, mips: u32, format: u32, samples: u32, flags: u32) -> [u32; 14] {
+    pub(super) fn words(dimension: u32, width: u32, height: u32, depth: u32, mips: u32, format: u32, samples: u32, flags: u32) -> [u32; 14] {
         [dimension, 0, 0, 0, width, 0, height, depth | mips << 16, format, samples, 0, 0, flags, 0]
     }
 
@@ -2998,7 +3138,7 @@ mod tests {
     }
 
     /// Observe the actual COM destruction, including the resources behind depth planes.
-    fn watch_release(resource: &ID3D12Resource, send: &Sender<ThreadId>) {
+    pub(super) fn watch_release(resource: &ID3D12Resource, send: &Sender<ThreadId>) {
         unsafe extern "system" fn released(data: *mut std::ffi::c_void) {
             // SAFETY: the one-shot callback owns the registered sender.
             let send = unsafe { Box::from_raw(data.cast::<Sender<ThreadId>>()) };
@@ -3216,12 +3356,96 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "Multi-thread RwLock contention benchmark, run with --release --ignored --nocapture"]
+    fn bench_live_table_contention() {
+        use std::hint::black_box;
+        use std::sync::Barrier;
+
+        const OBJECTS: usize = 512;
+        const ROUNDS: usize = 7;
+
+        // Identical cache-line-padded RwLock<Map<usize, u32>> geometry as LiveTable
+        // so the benchmark runs without requiring a D3D12 device.
+        #[repr(align(64))]
+        struct BenchShard(RwLock<Map<usize, u32>>);
+        struct BenchTable {
+            shards: Box<[BenchShard]>,
+        }
+        impl BenchTable {
+            fn new(sharded: bool) -> Self {
+                let count = if sharded { 32 } else { 1 };
+                let shards: Box<[BenchShard]> = (0..count).map(|_| BenchShard(RwLock::new(Map::default()))).collect();
+                for i in 0..OBJECTS {
+                    let obj = 0x1_0000 + i * 0x100;
+                    let idx = (obj.wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 59) & (shards.len() - 1);
+                    shards[idx].0.write().unwrap().insert(obj, i as u32 + 1);
+                }
+                Self { shards }
+            }
+            #[inline]
+            fn id_of(&self, object: usize) -> Option<u32> {
+                let idx = (object.wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 59) & (self.shards.len() - 1);
+                self.shards[idx].0.read().unwrap_or_else(|e| e.into_inner()).get(&object).copied()
+            }
+        }
+
+        for (threads, iters) in [(1usize, 1_000_000usize), (8, 500_000)] {
+            for (label, mask) in [("uniform 512", OBJECTS - 1), ("hot 64", 63)] {
+                let mut times = [[0.0f64; ROUNDS]; 2];
+                for r in 0..ROUNDS {
+                    for which in [r % 2, 1 - r % 2] {
+                        let table = Arc::new(BenchTable::new(which == 1));
+                        let barrier = Arc::new(Barrier::new(threads));
+                        let handles: Vec<_> = (0..threads)
+                            .map(|tid| {
+                                let table = Arc::clone(&table);
+                                let barrier = Arc::clone(&barrier);
+                                std::thread::spawn(move || {
+                                    barrier.wait();
+                                    let start = Instant::now();
+                                    let mut acc = 0u64;
+                                    let mut state = (tid as u64 + 1).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+                                    for _ in 0..iters {
+                                        state ^= state << 13;
+                                        state ^= state >> 7;
+                                        state ^= state << 17;
+                                        let obj = 0x1_0000 + ((state as usize) & mask) * 0x100;
+                                        if let Some(id) = table.id_of(black_box(obj)) {
+                                            acc = acc.wrapping_add(u64::from(id));
+                                        }
+                                    }
+                                    black_box(acc);
+                                    start.elapsed().as_nanos() as f64 / iters as f64
+                                })
+                            })
+                            .collect();
+                        let max_ns = handles
+                            .into_iter()
+                            .map(|h| h.join().unwrap())
+                            .fold(0.0f64, f64::max);
+                        times[which][r] = max_ns;
+                    }
+                }
+                for t in &mut times {
+                    t.sort_unstable_by(f64::total_cmp);
+                }
+                let base = times[0][ROUNDS / 2];
+                let sharded = times[1][ROUNDS / 2];
+                println!(
+                    "live_table [{threads}T | {label:11}]: 1-shard={base:>6.2} ns/op | 32-shard={sharded:>6.2} ns/op ({:.2}x)",
+                    base / sharded,
+                );
+            }
+        }
+    }
+
+    #[test]
     fn opt2_matches_lookup_replacement_and_address_reuse_with_and_without_the_index() {
         let Some(gpu) = Gpu::get() else { return };
         let run = |opt2, indexed: bool| {
             let mut all = Textures::new(&gpu.device).unwrap();
             all.opt2 = opt2;
-            all.live.get_mut().unwrap().index = indexed.then(Index::default);
+            all.live.set_indexed(indexed);
             let address = 0x8000;
             let mut desc = words(3, 64, 32, 1, 0, 28, 1, TARGET);
             assert!(all.get(1).is_none() && all.fitting(1, &desc).is_none());
@@ -3535,7 +3759,7 @@ mod tests {
         for indexed in [false, true] {
             for (shape, planes) in [(DEEP, 1), (words(3, 64, 64, 6, 1, 53, 1, DEPTH | UNORDERED), 1), (words(3, 256, 128, 1, 1, 118, 1, DEPTH | UNORDERED), 2)] {
                 let mut all = Textures::thrifty(&gpu.device, true, true).unwrap();
-                all.live.get_mut().unwrap().index = indexed.then(Index::default);
+                all.live.set_indexed(indexed);
                 let told = hears(&all);
                 let t = all.of(1, &shape).unwrap();
                 let own = taken(&gpu, &[&t.resource]);
@@ -3701,7 +3925,7 @@ mod tests {
         for (indexed, async_drop) in [(false, false), (true, false), (true, true)] {
             let mut all = Textures::with_async_drop(&gpu.device, async_drop).unwrap();
             all.thrift = Thrift { lazy: true, evict: true };
-            all.live.get_mut().unwrap().index = indexed.then(Index::default);
+            all.live.set_indexed(indexed);
             let told = hears(&all);
             let said = || std::mem::take(&mut *told.lock().unwrap());
             let at = |frame: u64, pressure| {
