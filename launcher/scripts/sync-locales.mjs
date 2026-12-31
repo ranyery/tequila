@@ -177,7 +177,7 @@ function collectAllKeys() {
     'main.ts',
     'debug-tab.ts',
     'max-rt-dialog.ts',
-    'release-notes-dialog.ts',
+    'release-notes-page.ts',
     'reset-dialog.ts',
     'settings-search.ts',
     'marketplace/marketplace.ts',

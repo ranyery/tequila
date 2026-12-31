@@ -3,6 +3,7 @@ use std::{
     fs::{self, File},
     io::{Read, Seek, SeekFrom, Write},
     path::{Component, Path, PathBuf},
+    sync::{Mutex, MutexGuard, PoisonError},
     time::{Duration, Instant},
 };
 
@@ -18,7 +19,7 @@ use tauri::{AppHandle, Emitter};
 use tempfile::NamedTempFile;
 use zip::ZipArchive;
 
-use crate::{config::Config, process};
+use crate::{config::Config, notes_cache::NotesCache, process};
 
 /// Asked first, and the only one unless the player turned on "Allow dev updates".
 pub const OFFICIAL_REPO: &str = "recompdev/tequila";
@@ -121,16 +122,21 @@ pub struct ReleaseEntry {
     pub candidate: bool,
 }
 
+/// GitHub gives `null` for a release without a name or a text.
+fn null_as_empty<'de, D: serde::Deserializer<'de>>(value: D) -> std::result::Result<String, D::Error> {
+    Ok(Option::deserialize(value)?.unwrap_or_default())
+}
+
 #[derive(Deserialize)]
 struct GitHubRelease {
     tag_name: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_empty")]
     name: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_empty")]
     body: String,
     #[serde(default)]
     html_url: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_empty")]
     published_at: String,
     #[serde(default)]
     draft: bool,
@@ -176,11 +182,18 @@ struct GitHubAsset {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-struct SemVer {
+pub(crate) struct SemVer {
     major: u64,
     minor: u64,
     patch: u64,
     pre: String,
+}
+
+impl SemVer {
+    /// A version before a full one, such as a release candidate.
+    pub(crate) fn is_pre(&self) -> bool {
+        !self.pre.is_empty()
+    }
 }
 
 impl Ord for SemVer {
@@ -216,7 +229,7 @@ impl PartialOrd for SemVer {
     }
 }
 
-fn parse_semver(raw: &str) -> Option<SemVer> {
+pub(crate) fn parse_semver(raw: &str) -> Option<SemVer> {
     let trimmed = raw.trim();
     let stripped = trimmed
         .strip_prefix('v')
@@ -405,7 +418,14 @@ pub fn check(allow_dev_updates: bool) -> Result<UpdateInfo> {
             source: "Local".to_owned(),
         });
     }
-    check_sources(allow_dev_updates && PINNED_REPO.is_none(), check_source)
+    let info = check_sources(allow_dev_updates && PINNED_REPO.is_none(), check_source)?;
+    *lock(&OFFERED) = info.update_available.then(|| PublishedNotes {
+        tag: info.latest_version.clone(),
+        body: info.notes.clone(),
+        url: info.release_url.clone(),
+        published_at: String::new(),
+    });
+    Ok(info)
 }
 
 fn check_sources(
@@ -614,14 +634,18 @@ fn merge_release_entries(entries: Vec<ReleaseEntry>) -> Vec<ReleaseEntry> {
     keyed.into_iter().map(|(_, _, entry)| entry).collect()
 }
 
-fn fetch_releases_for(source: Source) -> Result<Vec<ReleaseEntry>> {
-    let client = http_client(Duration::from_secs(20))?;
+fn fetch_github_releases(source: Source, timeout: Duration) -> Result<Vec<GitHubRelease>> {
+    let client = http_client(timeout)?;
     let response = client
         .get(source.releases_api())
         .header("Accept", "application/vnd.github+json")
         .header("X-GitHub-Api-Version", "2022-11-28")
         .send()
         .with_context(|| format!("Fetching TEQUILA releases from {}", source.name))?;
+    read_github_releases(source, response)
+}
+
+fn read_github_releases(source: Source, response: Response) -> Result<Vec<GitHubRelease>> {
     let status = response.status();
     if !status.is_success() {
         if matches!(status, StatusCode::FORBIDDEN | StatusCode::TOO_MANY_REQUESTS)
@@ -653,11 +677,110 @@ fn fetch_releases_for(source: Source) -> Result<Vec<ReleaseEntry>> {
         "{} release list exceeded size limit",
         source.name
     );
-    let releases: Vec<GitHubRelease> = serde_json::from_slice(&body_bytes)
-        .with_context(|| format!("Parsing {} release list", source.name))?;
+    serde_json::from_slice(&body_bytes)
+        .with_context(|| format!("Parsing {} release list", source.name))
+}
+
+/// What a release says of itself, for the Release notes page (release_notes.rs).
+#[derive(Clone, Serialize, Deserialize)]
+pub(crate) struct PublishedNotes {
+    pub tag: String,
+    pub body: String,
+    pub url: String,
+    pub published_at: String,
+}
+
+/// The page has the notes that came with the launcher meanwhile: a GitHub that is this slow is as good as none.
+const NOTES_TIMEOUT: Duration = Duration::from_secs(8);
+
+/// The update that is offered, with the text the check for updates got anyway.
+static OFFERED: Mutex<Option<PublishedNotes>> = Mutex::new(None);
+/// What each repository last gave.
+static NOTES: Mutex<NotesCache> = Mutex::new(NotesCache::new());
+
+/// Says once, at the start, where the notes are kept.
+pub fn open_notes_cache(file: PathBuf) {
+    *lock(&NOTES) = NotesCache::open(file);
+}
+
+fn lock<T>(value: &Mutex<T>) -> MutexGuard<'_, T> {
+    value.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// The notes of the update that is offered. Asks nothing of the internet.
+pub(crate) fn offered_notes() -> Option<PublishedNotes> {
+    lock(&OFFERED).clone()
+}
+
+/// How far the notes may be looked for.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Look {
+    /// In what is here already.
+    Kept,
+    /// Also on GitHub, if it was not asked lately.
+    Online,
+    /// The same after it failed, without waiting.
+    Again,
+}
+
+/// The texts of the recent releases, and whether nothing is missing of what was asked for. `dev_builds`: also of the
+/// dev repository's release candidates, never of its experimental test builds unless those are allowed.
+pub(crate) fn published_notes(dev_builds: bool, look: Look) -> (Vec<PublishedNotes>, bool) {
+    if REPO.is_empty() {
+        return (Vec::new(), true);
+    }
+    let fetch = |source| fetch_github_releases(source, NOTES_TIMEOUT);
+    let now = crate::game_state::now_unix_secs();
+    collect_notes(dev_builds && PINNED_REPO.is_none(), experimental_updates_allowed(), look, now, &NOTES, fetch)
+}
+
+/// Asks the repositories at the same time, so that a slow one holds the page's answer up once and not twice.
+fn collect_notes(
+    dev_builds: bool,
+    experimental: bool,
+    look: Look,
+    now: u64,
+    cache: &Mutex<NotesCache>,
+    fetch: impl Fn(Source) -> Result<Vec<GitHubRelease>> + Sync,
+) -> (Vec<PublishedNotes>, bool) {
+    let sources: Vec<Source> = [Some(MAIN), dev_builds.then_some(DEV)].into_iter().flatten().collect();
+    let due: Vec<Source> = {
+        let cache = lock(cache);
+        let asks = |s: &Source| look != Look::Kept && cache.is_due(s.repo, now, look == Look::Again);
+        sources.iter().copied().filter(asks).collect()
+    };
+    let answers: Vec<_> = std::thread::scope(|scope| {
+        let fetch = &fetch;
+        let asked: Vec<_> = due.iter().map(|&source| scope.spawn(move || fetch(source))).collect();
+        asked.into_iter().map(|t| t.join().unwrap_or_else(|_| Err(anyhow!("the request broke off")))).collect()
+    });
+    let mut cache = lock(cache);
+    for (source, answer) in due.iter().zip(answers) {
+        let notes = answer.map(|releases| {
+            releases
+                .into_iter()
+                .filter(|r| !r.draft && (experimental || !r.experimental()))
+                .map(|r| PublishedNotes { tag: r.tag_name, body: r.body, url: r.html_url, published_at: r.published_at })
+                .collect()
+        });
+        if let Err(error) = &notes {
+            eprintln!("release notes: {} could not be asked: {error:#}", source.repo);
+        }
+        cache.keep(source.repo, now, notes.ok());
+    }
+    if !due.is_empty()
+        && let Err(error) = cache.save()
+    {
+        eprintln!("release notes: they could not be kept: {error:#}");
+    }
+    let found = sources.iter().flat_map(|s| cache.notes(s.repo)).cloned().collect();
+    (found, look == Look::Kept || !sources.iter().any(|s| cache.failed(s.repo)))
+}
+
+fn fetch_releases_for(source: Source) -> Result<Vec<ReleaseEntry>> {
     Ok(filter_releases(
         source,
-        releases,
+        fetch_github_releases(source, Duration::from_secs(20))?,
         CURRENT_VERSION,
         experimental_updates_allowed(),
     ))
@@ -1531,6 +1654,99 @@ mod tests {
         assert!(allowed_release_entry("shader-replace/other/0123456789abcdef.compute.dxil").is_none());
         assert!(allowed_release_entry("shader-replace/raw/x/0123456789abcdef.compute.dxil").is_none());
     }
+    #[test]
+    fn notes_come_from_the_dev_repository_only_when_asked_for() {
+        let release = |tag: &str, draft: bool, prerelease: bool| serde_json::json!({
+            "tag_name": tag, "name": null, "body": null, "html_url": "", "published_at": "", "draft": draft, "prerelease": prerelease,
+        });
+        let collect = |dev_builds: bool, experimental: bool, main_up: bool| {
+            let asked = std::sync::atomic::AtomicUsize::new(0);
+            let (notes, complete) = collect_notes(dev_builds, experimental, Look::Online, 1, &Mutex::default(), |source| {
+                asked.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                let list = match source == MAIN {
+                    true if !main_up => bail!("offline"),
+                    true => serde_json::json!([release("v1.0.0", false, false), release("v2.0.0", true, false)]),
+                    false => serde_json::json!([release("v1.0.1-rc1", false, false), release("v1.0.1-rc1.exp", false, true)]),
+                };
+                Ok(serde_json::from_value(list).unwrap())
+            });
+            (notes.into_iter().map(|n| n.tag).collect::<Vec<_>>().join(" "), complete, asked.into_inner())
+        };
+        assert_eq!(collect(false, false, true), ("v1.0.0".to_owned(), true, 1));
+        assert_eq!(collect(true, false, true), ("v1.0.0 v1.0.1-rc1".to_owned(), true, 2));
+        assert_eq!(collect(true, true, true), ("v1.0.0 v1.0.1-rc1 v1.0.1-rc1.exp".to_owned(), true, 2));
+        // One of the two is shown, and it is said that something is missing.
+        assert_eq!(collect(true, false, false), ("v1.0.1-rc1".to_owned(), false, 2));
+        assert_eq!(collect(false, false, false), (String::new(), false, 1));
+    }
+
+    #[test]
+    fn a_release_list_that_is_no_list_is_an_error_and_ends_in_time() {
+        // One answer, then nothing more while the connection stays open.
+        let ask = |answer: String| {
+            let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let address = format!("http://{}/", server.local_addr().unwrap());
+            let (done, wait) = std::sync::mpsc::channel::<()>();
+            let thread = std::thread::spawn(move || {
+                let (mut stream, _) = server.accept().unwrap();
+                let _ = stream.read(&mut [0; 4096]);
+                stream.write_all(answer.as_bytes()).unwrap();
+                let _ = wait.recv();
+            });
+            let client = Client::builder().no_proxy().timeout(Duration::from_millis(500)).build().unwrap();
+            let started = Instant::now();
+            let list = client.get(address).send().map_err(Into::into).and_then(|r| read_github_releases(MAIN, r));
+            drop(done);
+            thread.join().unwrap();
+            assert!(started.elapsed() < Duration::from_secs(5));
+            list.map(|list| list.len())
+        };
+        let whole = |status: &str, body: &str| format!("HTTP/1.1 {status}\r\nContent-Length: {}\r\n\r\n{body}", body.len());
+        assert_eq!(ask(whole("200 OK", r#"[{"tag_name":"v1.0.0","body":null}]"#)).unwrap(), 1);
+        for answer in [
+            whole("500 Internal Server Error", "[]"),
+            whole("503 Service Unavailable", "<html>Unicorn!</html>"),
+            whole("403 rate limit exceeded", "{}"),
+            whole("429 Too Many Requests", "{}"),
+            whole("200 OK", "<html>Sign in to this Wi-Fi</html>"),
+            whole("200 OK", r#"{"message":"no list"}"#),
+            whole("200 OK", ""),
+            // The text stops in the middle, and no answer at all.
+            "HTTP/1.1 200 OK\r\nContent-Length: 900\r\n\r\n[{\"tag_name\":".to_owned(),
+            String::new(),
+        ] {
+            assert!(ask(answer.clone()).is_err(), "{answer}");
+        }
+    }
+
+    #[test]
+    fn notes_that_came_once_stay_and_github_is_not_asked_each_time() {
+        let cache = Mutex::default();
+        let collect = |look: Look, now: u64, up: bool| {
+            let asked = std::sync::atomic::AtomicUsize::new(0);
+            let (notes, complete) = collect_notes(true, false, look, now, &cache, |source| {
+                asked.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                match (up, source == MAIN) {
+                    (true, main) => {
+                        let tag = if main { "v1.0.0" } else { "v1.0.1-rc1" };
+                        Ok(serde_json::from_value(serde_json::json!([{ "tag_name": tag, "published_at": null }])).unwrap())
+                    }
+                    (false, true) => bail!("offline"),
+                    (false, false) => panic!("a request that breaks off"),
+                }
+            });
+            (notes.into_iter().map(|n| n.tag).collect::<Vec<_>>().join(" "), complete, asked.into_inner())
+        };
+        let both = || "v1.0.0 v1.0.1-rc1".to_owned();
+        assert_eq!(collect(Look::Kept, 1000, true), (String::new(), true, 0));
+        assert_eq!(collect(Look::Online, 1000, false), (String::new(), false, 2));
+        assert_eq!(collect(Look::Online, 1001, true), (String::new(), false, 0));
+        assert_eq!(collect(Look::Again, 1002, true), (both(), true, 2));
+        assert_eq!(collect(Look::Online, 1003, true), (both(), true, 0));
+        assert_eq!(collect(Look::Online, 90_000, false), (both(), false, 2));
+        assert_eq!(collect(Look::Kept, 90_001, false), (both(), true, 0));
+    }
+
     #[test]
     fn latest_redirect_extracts_the_original_version_segment() {
         for (suffix, tag) in [

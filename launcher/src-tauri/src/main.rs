@@ -17,6 +17,7 @@ mod marketplace;
 mod migrate;
 mod mods;
 mod native;
+mod notes_cache;
 mod optiscaler_xefg;
 mod pcinfo;
 mod pcsetup;
@@ -36,6 +37,7 @@ mod process {
     include!("process.rs");
     mod tests_launch;
 }
+mod release_notes;
 mod report;
 mod runtimes;
 mod saves;
@@ -1356,6 +1358,7 @@ fn main() {
                 playtime.clone(),
             );
             marketplace::installer::set_manifest(base.join("marketplace-installed.json"));
+            updater::open_notes_cache(base.join("release-notes.json"));
             app.manage(Launcher {
                 base,
                 operations: Arc::default(),
@@ -1438,6 +1441,8 @@ fn main() {
             check_update,
             install_update,
             list_releases,
+            release_notes::release_notes,
+            release_notes::open_release_link,
             install_release,
             open_logs,
             support_bundle,

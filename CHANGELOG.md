@@ -1,5 +1,9 @@
 # Changelog — Tequila
 
+## Unreleased
+
+- **Release notes of every version in the launcher (by ranyery):** the document button at the top is always there now and opens a page with the notes of all versions, the installed one first. They come with the launcher, so they are there without internet too; newer ones are looked up on GitHub when the page is opened, at most once an hour, and are kept in `release-notes.json` in the launcher's folder. If GitHub is slow, down or refuses more requests, the notes already there stay. After an update a dot on the button says that there is something new to read. Release candidates are listed with "Allow dev updates" on, or when you run one.
+
 ## v1.1.0 (2026-12-31)
 
 - **Shader compatibility:** Native rebuilds `render.pack` automatically once at the next start, and Classic refreshes changed programs automatically (#502, `tequila-dev#349`). No reinstall is required.
