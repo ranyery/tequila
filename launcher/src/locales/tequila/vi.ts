@@ -507,6 +507,8 @@ export default {
   ", and game paths/options from another TEQUILA folder (copy-only, automatic backup, keeps core runtimes & theme).": ", cùng đường dẫn/tùy chọn game từ một thư mục TEQUILA khác (chỉ sao chép, tự động sao lưu, giữ nguyên runtime lõi và chủ đề).",
   "Mini": "Nhỏ gọn",
   "Simple": "Đơn giản",
+  "Neural Rendering key": "Phím Neural Rendering",
+  "Switches Neural Rendering on and off while you play. Off: no key.": "Bật và tắt Neural Rendering trong khi chơi. Tắt: không dùng phím.",
   "Performance overlay mode": "Chế độ lớp phủ hiệu năng",
   "Size of the performance overlay. Its key changes this too, and the next start remembers it. Auto follows the Performance Overlay switch.": "Kích thước lớp phủ hiệu năng. Phím của nó cũng thay đổi mục này, và lần khởi động sau sẽ ghi nhớ. Tự động tuân theo công tắc Lớp phủ hiệu năng.",
   "Performance overlay key": "Phím lớp phủ hiệu năng",

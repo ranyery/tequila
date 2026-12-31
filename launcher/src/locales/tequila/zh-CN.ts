@@ -1410,6 +1410,8 @@ export default {
   "Stop TEQUILA before clearing the shader cache": "请先停止 TEQUILA，再清除着色器缓存",
   "Mini": "迷你",
   "Simple": "精简",
+  "Neural Rendering key": "神经渲染快捷键",
+  "Switches Neural Rendering on and off while you play. Off: no key.": "在游戏过程中开启或关闭神经渲染。关闭：不使用按键。",
   "Performance overlay mode": "性能叠加层模式",
   "Size of the performance overlay. Its key changes this too, and the next start remembers it. Auto follows the Performance Overlay switch.": "性能叠加层的大小。按快捷键也会更改，下次启动时会记住。“自动”跟随“性能叠加层”开关。",
   "Performance overlay key": "性能面板快捷键",

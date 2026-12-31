@@ -178,6 +178,11 @@ fn for_overlay(vk: usize, menu_open: bool, imported: bool) -> bool {
     is_overlay_key(vk) && !(imported && (0x70..=0x73).contains(&vk)) && (!menu_open || (0x70..=0x7B).contains(&vk))
 }
 
+/// Whether a mod that is loaded has this key.
+pub(crate) fn mods_key(vk: usize) -> bool {
+    (matches!(vk, 0x77 | 0x78) && tequila_input::fastermp_keys()) || tequila_input::mod_key(vk) || (vk == 0x73 && crate::mods::kerosene_menu())
+}
+
 fn more_figures() {
     if !tequila::others() {
         return tequila::more_figures();
@@ -238,9 +243,7 @@ pub(crate) fn message(message: u32, wparam: usize, lparam: isize) -> bool {
     // Let both key edges reach the mod, including system key messages.
     if matches!(message, WM_KEYDOWN | WM_KEYUP | WM_SYSKEYDOWN | WM_SYSKEYUP)
         && ours && !open()
-        && ((matches!(wparam, 0x77 | F9) && tequila_input::fastermp_keys())
-            || tequila_input::mod_key(wparam)
-            || (wparam == F4 && crate::mods::kerosene_menu()))
+        && mods_key(wparam)
     {
         return false;
     }
@@ -280,6 +283,8 @@ pub(crate) fn message(message: u32, wparam: usize, lparam: isize) -> bool {
             }
             true
         }
+        // (`settings` looks at this key itself, once a frame.)
+        WM_KEYDOWN if ours && settings::keeps_neural_key(wparam, open(), tequila::others()) => true,
         // (With nothing to dismiss the key is the game's.)
         WM_KEYDOWN if ours && wparam == F11 && !again && tequila::dismiss() => true,
         // (Also with the menu open.)

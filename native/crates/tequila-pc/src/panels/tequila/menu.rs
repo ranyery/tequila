@@ -125,7 +125,7 @@ pub(super) fn page_of_key(key: &str) -> Option<usize> {
         "upscaler" | "upscaler_mode" | "upscaler_sharpener" | "upscaler_sharpening" | "dlss_preset"
         | "fsr4_int8" | "frame_generation" | "frame_generator" | "amd_anti_lag2" | "reflex" | "frame_warp"
         | "frame_warp_reach" | "neural_rendering" | "neural_rendering_scale" | "nr_passes"
-        | "nr_preset" | "nr_style" | "nr_intensity" | "nr_structure" | "nr_tone" | "nr_skin" | "nr_color_tone" => UPSCALING_PAGE,
+        | "nr_preset" | "nr_style" | "nr_intensity" | "nr_structure" | "nr_tone" | "nr_skin" | "nr_color_tone" | "neural_rendering_key" => UPSCALING_PAGE,
 
         // 3. Ray Tracing
         "ray_tracing" | "ray_reconstruction" | "rr_preset" | "beer_rr" | "path_tracing"
@@ -210,7 +210,7 @@ const UPSCALING_ORDER: &[&str] = &[
     "upscaler", "upscaler_mode", "upscaler_sharpener", "upscaler_sharpening", "dlss_preset",
     "fsr4_int8", "frame_generation", "frame_generator", "amd_anti_lag2", "reflex", "frame_warp",
     "frame_warp_reach", "neural_rendering", "neural_rendering_scale", "nr_passes",
-    "nr_preset", "nr_style", "nr_intensity", "nr_structure", "nr_tone", "nr_skin", "nr_color_tone",
+    "nr_preset", "nr_style", "nr_intensity", "nr_structure", "nr_tone", "nr_skin", "nr_color_tone", "neural_rendering_key",
 ];
 const RAY_TRACING_ORDER: &[&str] = &[
     "ray_tracing", "ray_reconstruction", "rr_preset", "beer_rr", "path_tracing",
@@ -345,6 +345,12 @@ fn key_name(word: &str) -> String {
 fn taken(def: &Setting, to: Pick) -> bool {
     let vk = to.map_or(0, |i| def.choices[i].value as u8);
     match def.target {
+        Target::NeuralRenderingKey if vk != 0 => {
+            use crate::panels::{first_person_key, is_overlay_key};
+            crate::screenshot::is_key(vk.into()) || is_overlay_key(vk.into()) || (vk == 0x76 && first_person_key()) || bound(vk)
+        }
+        // (F3 may be had: neural rendering leaves it to whoever wants it.)
+        Target::OverlayKey | Target::FirstPersonKey if vk != 0x72 && settings::is_neural_key(vk.into()) => true,
         _ if vk == 0 => false,
         Target::OverlayKey => crate::screenshot::is_key(vk.into()) || (vk == 0x76 && crate::panels::first_person_key()) || bound(vk),
         Target::FirstPersonKey => crate::panels::is_overlay_key(vk.into()),
@@ -366,7 +372,7 @@ fn bound(vk: u8) -> bool {
 
 fn text(o: &Shown, pick: Pick) -> String {
     let target = o.def.target;
-    if matches!(target, Target::OverlayKey | Target::FirstPersonKey) {
+    if o.def.key.ends_with("_key") {
         return pick.map_or_else(|| format!("default ({})", key_name(&o.usual)), |i| key_name(o.def.choices[i].text));
     }
     if target == Target::PathTracing {

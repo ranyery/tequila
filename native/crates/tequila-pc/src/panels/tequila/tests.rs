@@ -890,6 +890,57 @@ fn f10_gives_the_overlay_another_key_and_passes_over_those_that_are_taken() {
 }
 
 #[test]
+fn neural_rendering_has_a_key_that_can_be_chosen() {
+    let _one = settings::alone();
+    let folder = folder("neural-key");
+    let file = folder.join("settings.ini");
+    let is = settings::is_neural_key;
+    std::fs::write(&file, "[picture]\n").unwrap();
+    settings::load(file.clone());
+    assert!(is(0x72) && !settings::keeps_neural_key(0x72, false, false), "F3, which is passed on");
+    std::fs::write(&file, "[picture]\noverlay_key = f8\nneural_rendering_key = f6\n").unwrap();
+    settings::load(file.clone());
+    assert!(is(0x75) && !is(0x72));
+    // Nobody else hears of F6; an open menu does, and the imported one has F1 to F4.
+    assert!(settings::keeps_neural_key(0x75, false, true) && !settings::keeps_neural_key(0x75, true, false));
+    settings::choose("neural_rendering_key", settings::named("neural_rendering_key", "f2").unwrap()).unwrap();
+    assert!(settings::keeps_neural_key(0x71, false, false) && !settings::keeps_neural_key(0x71, false, true));
+    settings::choose("neural_rendering_key", settings::named("neural_rendering_key", "f6").unwrap()).unwrap();
+    let mut m = menu::Menu::default();
+    let mut next = |key: &str| {
+        if !m.open {
+            m.poll(f1::TOGGLE, &[]);
+            m.poll(0, &[]);
+        }
+        m.page = menu::page_of_key(key).unwrap();
+        m.cursor[m.page] = m.rows().iter().position(|&k| k == key).unwrap();
+        m.scroll();
+        for what in [menu::CONFIRM, menu::RIGHT, menu::CONFIRM] {
+            m.poll(what, &[]);
+            m.poll(0, &[]);
+        }
+    };
+    // F7 has the camera, F8 the overlay.
+    next("neural_rendering_key");
+    assert!(is(0x78) && std::fs::read_to_string(&file).unwrap().contains("neural_rendering_key = f9"));
+    // The overlay passes over it in turn, but F3 is to be had.
+    next("overlay_key");
+    assert!(crate::panels::is_overlay_key(0x2d));
+    settings::choose("neural_rendering_key", None).unwrap();
+    settings::choose("overlay_key", settings::named("overlay_key", "f2").unwrap()).unwrap();
+    next("overlay_key");
+    assert!(is(0x72) && crate::panels::is_overlay_key(0x72));
+    settings::choose("neural_rendering_key", settings::named("neural_rendering_key", "off").unwrap()).unwrap();
+    assert!((0..=0xff).all(|vk| !is(vk)));
+    m.poll(f1::TOGGLE, &[]);
+    m.poll(0, &[]);
+    assert!(!m.open);
+    std::fs::write(&file, "[picture]\n").unwrap();
+    settings::load(file);
+    std::fs::remove_dir_all(folder).unwrap();
+}
+
+#[test]
 fn the_start_shows_how_many_pipelines_there_are() {
     let _one = settings::alone();
     let mut starts = Starts::default();

@@ -707,6 +707,8 @@ export default {
   "Stop TEQUILA before clearing the shader cache": "أوقف TEQUILA قبل مسح ذاكرة التخزين المؤقت للمظللات",
   "Mini": "مصغّر",
   "Simple": "بسيط",
+  "Neural Rendering key": "مفتاح Neural Rendering",
+  "Switches Neural Rendering on and off while you play. Off: no key.": "يشغّل Neural Rendering ويوقفه أثناء اللعب. معطّل: بلا مفتاح.",
   "Performance overlay mode": "وضع طبقة الأداء",
   "Size of the performance overlay. Its key changes this too, and the next start remembers it. Auto follows the Performance Overlay switch.": "حجم طبقة الأداء. يغيّره مفتاحها أيضًا، ويُحفظ للتشغيل التالي. يتبع الوضع التلقائي مفتاح «طبقة الأداء».",
   "Performance overlay key": "مفتاح تراكب الأداء",

@@ -647,6 +647,7 @@
 {"name": "LARP_NATIVE_OPUS", "in": "classic", "about": "Wave C: switches read only by CPU waits, audio, input, achievements, texture decode, memory copies, frame pacing and the shader emitter's diagnostics."},
 {"name": "LARP_NATIVE_STREAMLINE", "in": "native", "about": "It sets NGX up with the folders it is given, and NGX looks for its models in no others from then on: it gets those of super::nvidia_files too, behind its own. * LARP_NATIVE_STREAMLINE=0: there is nothing of this.", "value": "0"},
 {"name": "LARP_NEAR_BASE_TARGET", "in": "classic", "about": "Without LARP_NEAR_BASE_TARGET=1, and while the card recovers from a spill (recovering), it is the target.", "value": "1"},
+{"name": "LARP_NEURAL_RENDERING_KEY", "in": "native"},
 {"name": "LARP_NEXTGEN_CODEGEN", "in": "classic", "about": "LARP_NEXTGEN_CODEGEN (default on)"},
 {"name": "LARP_NODE_LOCK_PAIR", "in": "native+classic", "about": "Linked stages from the disk are the bytes the translator gives."},
 {"name": "LARP_NODE_WAIT_S", "in": "native+classic", "about": "A sleep of NAMED looks is named in the log. If for LARP_NODE_WAIT_S looks (15)"},

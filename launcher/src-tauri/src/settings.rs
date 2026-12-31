@@ -122,6 +122,7 @@ fn file_settings() -> impl Iterator<Item = FileSetting> {
     let extras = core
         .into_iter()
         .chain(native_upscaling())
+        .chain([neural_rendering_key()])
         .chain(native_ray_tracing())
         .chain(native_picture_and_effects())
         .chain(native_display_and_system())
@@ -599,6 +600,13 @@ fn native_display_and_system() -> [FileSetting; 25] {
             "off",
         ),
     ]
+}
+
+/// The key that switches Neural Rendering while the native version runs: one of those that the overlay can have.
+fn neural_rendering_key() -> FileSetting {
+    let about = "Switches Neural Rendering on and off while you play. Off: no key.";
+    let [_, overlay_key, _] = overlay();
+    FileSetting { choices: overlay_key.choices, ..native("neural_rendering_key", "Neural Rendering key", about, &[], "f3") }
 }
 
 /// The performance overlay's mode and key and the camera's key, which only the native version keeps. (After VK v0.9.1's `perf_overlay`, `panel_key`
@@ -2156,6 +2164,21 @@ mod tests {
             let theirs = list.map_or(row, |name| source.split_once(&format!("const {name}: &[Choice] = &[")).unwrap().1.split_once("];").unwrap().0);
             assert_eq!(def.choices.iter().map(|c| c.text).collect::<Vec<_>>(), texts(theirs), "{}", def.key);
         }
+    }
+
+    #[test]
+    fn neural_renderings_key_is_the_native_versions_and_presets_leave_it() {
+        let source = include_str!("../../../native/crates/larp-game/src/settings.rs");
+        let def = neural_rendering_key();
+        let row = source.split_once("key: \"neural_rendering_key\",").unwrap().1.split_once("env:").unwrap().0;
+        assert!(row.contains(&format!("label: \"{}\",", def.label)) && row.contains(&format!("about: \"{}\",", def.about)));
+        assert!(row.contains("choices: OVERLAY_KEYS,") && source.contains("Target::NeuralRenderingKey => Some(\"f3\"),"));
+        assert!(valid_choice(def.key, "f6") && valid_choice(def.key, "off") && !valid_choice(def.key, "f10"));
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path();
+        save(dir, &Values::from([(def.key.into(), "f6".into())])).unwrap();
+        apply_console_preset(dir, "series-x").unwrap();
+        assert_eq!(load(dir).unwrap()[def.key], "f6");
     }
 
     #[test]

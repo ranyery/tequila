@@ -21,7 +21,7 @@ pub use controller::{bind_pad, keep_macro};
 pub(crate) use held::{begins_async, trees_mended};
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::*};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize, Ordering::*};
 use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::Duration;
 
@@ -267,7 +267,7 @@ fn meant(of: &Setting, text: &str) -> Option<f64> {
             "small" | "simple" => Some(2.0),
             _ => Some(3.0),
         },
-        Target::OverlayKey | Target::FirstPersonKey => match word.as_str() {
+        _ if of.key.ends_with("_key") => match word.as_str() {
             "0" | "none" => Some(0.0),
             _ => choice(of, text).flatten().map(|i| of.choices[i].value),
         },
@@ -672,6 +672,7 @@ fn tell(o: &Opt) {
         Target::NrLevel(of) => crate::render::neural::ask_level(of, value.map(|v| v as f32)),
         Target::NrPreset => crate::render::neural::ask_preset(value.map(|v| v as u32)),
         Target::NrStyle => crate::render::neural::ask_style(value.map(|v| v as u32)),
+        Target::NeuralRenderingKey => NEURAL_KEY.store(value.map_or(USUAL_NEURAL_KEY, |vk| vk as u8), Relaxed),
         Target::FrameGeneration => crate::render::generate::ask(value.unwrap_or(0.0) as u32),
         Target::FrameGenerator => crate::render::generate::ask_generator(value.map(|v| v as u32)),
         Target::TextureDetail => engine::leave_out_levels(value.unwrap_or(0.0) as u32),
@@ -1121,7 +1122,22 @@ fn keep_later_value(path: PathBuf, def: &'static Setting, value: &'static str) -
         .ok()
 }
 
-/// F3: neural rendering on or off, at once; the file keeps it, as the menu's row does.
+/// The key that does the following, by Windows' number for it (0: none): `neural_rendering_key` in the settings.
+static NEURAL_KEY: AtomicU8 = AtomicU8::new(USUAL_NEURAL_KEY);
+const USUAL_NEURAL_KEY: u8 = 0x72;
+
+/// Whether this key is neural rendering's.
+pub(crate) fn is_neural_key(vk: usize) -> bool {
+    vk != 0 && vk == usize::from(NEURAL_KEY.load(Relaxed))
+}
+
+/// Whether nobody else hears that it went down. F3 is passed on, as always; the others do something else there (F5, F6 and F8 are the mouse's and the
+/// car's). An open menu and the imported one, which has F1 to F4, go first.
+pub(crate) fn keeps_neural_key(vk: usize, menu_open: bool, imported: bool) -> bool {
+    is_neural_key(vk) && vk != usize::from(USUAL_NEURAL_KEY) && !menu_open && !(imported && (0x70..=0x73).contains(&vk))
+}
+
+/// Neural rendering on or off, at once; the file keeps it, as the menu's row does.
 fn change_neural_rendering() {
     const KEY: &str = "neural_rendering";
     let on = wanted(Target::NeuralRendering).is_none_or(|v| v == 0.0);
@@ -1151,25 +1167,31 @@ impl Hotkey {
     }
 }
 
-/// Looks at F3, once a frame. The imported menu has that key for its figures; an open menu, Alt and a control the player put on the key have it first.
+/// Looks at neural rendering's key, once a frame. The imported menu has F3 for its figures, and F1 to F4 in all; an open menu, Alt and a control the
+/// player put on the key have it first. A mod has every other key of its own first; it always shared F3.
 fn look_at_keys() {
-    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_F3, VK_MENU};
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_MENU};
     use windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
-    static F3: Hotkey = Hotkey::new();
+    static KEY: Hotkey = Hotkey::new();
+    let vk = NEURAL_KEY.load(Relaxed);
+    if vk == 0 {
+        return;
+    }
     // SAFETY: plain questions.
     let down = |vk: u16| unsafe { GetAsyncKeyState(vk.into()) } < 0;
     let ours = || {
         // SAFETY: a plain question.
         let front = unsafe { GetForegroundWindow() } as usize;
         crate::system::window::handle() == Some(front)
-            && !crate::panels::f1::has_f3()
-            && !crate::panels::is_overlay_key(VK_F3.into())
+            && !(crate::panels::f1::has_f3() && (0x70..=0x73).contains(&vk))
+            && !crate::panels::is_overlay_key(vk.into())
             && !crate::panels::open()
             && !tequila_input::mnk::capturing_rebind()
             && !down(VK_MENU)
-            && !tequila_input::mnk::bound_keys().iter().any(|(_, keys)| keys.contains(&(VK_F3 as u8)))
+            && !tequila_input::mnk::bound_keys().iter().any(|(_, keys)| keys.contains(&vk))
+            && (vk == USUAL_NEURAL_KEY || !crate::panels::mods_key(vk.into()))
     };
-    if F3.pressed(down(VK_F3), ours) {
+    if KEY.pressed(down(vk.into()), ours) {
         change_neural_rendering();
     }
 }
@@ -2049,6 +2071,9 @@ mod tests {
             ("overlay_key", "off", Some(0.0)),
             ("overlay_key", "F10", None),
             ("first_person_key", "off", Some(0.0)),
+            ("neural_rendering_key", "F6", Some(117.0)),
+            ("neural_rendering_key", "none", Some(0.0)),
+            ("neural_rendering_key", "F10", None),
             ("hdr_paper_white", "203", Some(203.0)),
             ("hdr_paper_white", "9000", Some(500.0)),
             ("upscaler_mode", "0.5", Some(0.5)),

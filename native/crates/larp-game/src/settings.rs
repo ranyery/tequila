@@ -157,6 +157,8 @@ pub enum Target {
     FirstPersonKey,
     /// The title's own 1P/3P button prompt: 0 as the title has it (none), 1 offered from the start on.
     FirstPersonPrompt,
+    /// The key that switches [`Self::NeuralRendering`], as [`Self::OverlayKey`].
+    NeuralRenderingKey,
     /// Something of the PC program's own, around the title ([`Ours`]).
     Ours(Ours),
 }
@@ -299,6 +301,7 @@ impl Target {
             Target::OverlayKey => Some("f9"),
             Target::FirstPersonKey => Some("f7"),
             Target::FirstPersonPrompt => Some("off"),
+            Target::NeuralRenderingKey => Some("f3"),
             Target::BeerRr => Some("off"),
             Target::HdrPaperWhite => Some("150"),
             Target::HdrUiNits => Some("203"),
@@ -364,6 +367,7 @@ impl Target {
             | Target::OverlayKey
             | Target::FirstPersonKey
             | Target::FirstPersonPrompt
+            | Target::NeuralRenderingKey
             | Target::BeerRr
             | Target::HdrPaperWhite
             | Target::HdrUiNits
@@ -2080,6 +2084,16 @@ pub const SETTINGS: &[Setting] = &[
         when: When::Start("the title's prompt is put in at the start"),
         env: Some("LARP_FIRST_PERSON_PROMPT"),
     },
+    Setting {
+        key: "neural_rendering_key",
+        page: Page::Picture,
+        label: "Neural Rendering key",
+        about: "Switches Neural Rendering on and off while you play. Off: no key.",
+        target: Target::NeuralRenderingKey,
+        choices: OVERLAY_KEYS,
+        when: When::Now,
+        env: Some("LARP_NEURAL_RENDERING_KEY"),
+    },
     // (Tequila has these two in its menu only, for as long as the game runs.)
     ours(
         "hdr_brightness_multiplier",
@@ -2496,6 +2510,17 @@ mod tests {
         let vk = |text: &str| keys.iter().find(|c| c.text == text).map(|c| c.value);
         assert_eq!([vk("f1"), vk("f9"), vk("off"), vk("f10"), vk("f11"), vk("f12")], [Some(112.0), Some(120.0), Some(0.0), None, None, None]);
         assert!(keys.iter().enumerate().all(|(i, a)| keys[..i].iter().all(|b| a.value != b.value)), "each key once");
+    }
+
+    #[test]
+    fn neural_renderings_key_is_f3_unless_chosen() {
+        let of = |key: &str| SETTINGS.iter().find(|s| s.key == key).unwrap();
+        let def = of("neural_rendering_key");
+        assert_eq!((def.target.layer_default(), def.env, def.when), (Some("f3"), Some("LARP_NEURAL_RENDERING_KEY"), When::Now));
+        assert!(!def.target.in_block() && !def.at_launch() && !def.ini_only());
+        assert!(def.label.len() < 32 && lines(def.about, 74) <= 2);
+        let keys = |def: &Setting| def.choices.iter().map(|c| (c.text, c.value)).collect::<Vec<_>>();
+        assert_eq!(keys(def), keys(of("overlay_key")));
     }
 
     /// Tequila's table, as its own crate has it.

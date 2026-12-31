@@ -112,6 +112,7 @@ export const nativeOnlyFields: string[] = [
   'fsr4_int8',
   'nr_passes',
   'nr_color_tone',
+  'neural_rendering_key',
   // Ray Tracing & Lighting (Native)
   'hw_rt_host',
   'hw_rt_positions',
@@ -933,6 +934,7 @@ export const frameGenFields: string[] = [
 
 export const neuralRenderingFields: string[] = [
   'neural_rendering',
+  'neural_rendering_key',
   'neural_rendering_scale',
   'nr_preset',
   'nr_style',
