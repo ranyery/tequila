@@ -1870,6 +1870,7 @@ list of ours where they stand.
 |---|---|---|
 | `upscaler` | `LARP_UPSCALER` | `dlss`, `fsr`, `xess` (`xess.rs`; Intel's `libxess.dll` from `LARP_XESS_PATH` or the folder `xess`, loaded only for this choice), or `off` for the engine's own (then `LARP_PC_SCALE` says how large it draws). Not set: DLSS where the card has it, else FSR where its library is there, else the engine's own. `LARP_UPSCALER=off` loads nothing of NVIDIA's or AMD's at all |
 | `upscaler_mode` | `LARP_UPSCALER_SCALE` | how much of the output's width and height is drawn: `quality` (two thirds) if not set |
+| `fsr_version` | `LARP_FSR_VERSION` | which FSR upscales: `auto` (the library's choice: FSR 4 where the card has it) if not set, or `3.1`. Where the one tried first is refused, the library's choice and then each FSR 3 follow. Frame generation is not touched by it. With `fsr4_int8` the player's library is asked: one with FSR 4 alone goes on with that |
 | `ray_reconstruction` | `LARP_RR` | DLSS takes the noise out of traced light too (`rr.rs`): `off` if not set |
 | `rr_preset` | `LARP_RR_PRESET` | the model for that, a letter: D if not set; E stands in for F where the driver is older than 580.00 |
 | `dlss_preset` | `LARP_DLSS_PRESET` | DLSS model A–O or an unsigned 32-bit number. Automatic selection tries M with K as fallback, or K on older cards |
@@ -1877,7 +1878,7 @@ list of ours where they stand.
 | `upscaler_sharpening` | `LARP_SHARPENING` | how much the picture is sharpened after it (`sharpen.rs`), 0 to 1: 0.2 if not set. Nothing with the engine's own |
 | `upscaler_sharpener` | `LARP_SHARPENER` | with what after DLSS: `rcas` or `cas` |
 
-The first two count while the game runs: once a choice has stood for 1.2 s and the world is there, the engine is asked for its frame reset, which makes its
+The first two and `fsr_version` count while the game runs: once a choice has stood for 1.2 s and the world is there, the engine is asked for its frame reset, which makes its
 targets anew; the log says `upscaler: from now on ...` when it did. `LARP_DLSS_PATH`, or the folder `dlss` beside the program, has `nvngx_dlss.dll`. `LARP_FSR_PATH`, or the folder `fsr`, has AMD's `amd_fidelityfx_loader_dx12.dll` and
 `amd_fidelityfx_upscaler_dx12.dll` (`fsr.rs`). AMD's library records with the older kind of barriers, so what it reads leaves home for
 `SHADER_RESOURCE` and what it writes for `UNORDERED_ACCESS`, and all of it is at home again behind it. FSR sharpens by itself, with the same strength. What DLSS made

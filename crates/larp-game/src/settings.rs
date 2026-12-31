@@ -31,6 +31,8 @@ pub enum Target {
     /// The render size while an upscaler of ours answers the title's, as
     /// a part of the output size (`apps/larp` `fsr_render_size`).
     UpscalerScale,
+    /// The version FSR upscales with: 0 the one AMD's library picks, 3.1 FSR 3.1.
+    FsrVersion,
     /// The driver's low latency mode (`larp_gpu::reflex`): 0 off, 1 on,
     /// 2 on with boost.
     Reflex,
@@ -136,6 +138,7 @@ impl Target {
             Target::Field { .. } | Target::OutputSize { .. } => None,
             Target::Upscaler => Some("DLSS where the card has it, else FSR"),
             Target::UpscalerScale => None,
+            Target::FsrVersion => Some("auto"),
             Target::Sharpening => Some("0.2"),
             Target::RayReconstruction => Some("off"),
             Target::BeerRr => Some("off"),
@@ -175,6 +178,7 @@ impl Target {
         match self {
             Target::Field { .. } | Target::OutputSize { .. } | Target::DrawScale => true,
             Target::UpscalerScale
+            | Target::FsrVersion
             | Target::Reflex
             | Target::FrameWarp
             | Target::FrameWarpReach
@@ -987,6 +991,16 @@ pub const SETTINGS: &[Setting] = &[
         ]),
         when: When::Reset,
         env: Some("LARP_UPSCALER_SCALE"),
+    },
+    Setting {
+        key: "fsr_version",
+        page: Page::Picture,
+        label: "FSR version",
+        about: "The version FSR upscales with. Auto: AMD's library picks, FSR 4 where the card has it. 3.1: FSR 3.1, or auto where the library does not have it. Frame generation is not changed by it.",
+        target: Target::FsrVersion,
+        choices: TitleChoices::Fixed(&[c("auto", 0.0), c("3.1", 3.1)]),
+        when: When::Reset,
+        env: Some("LARP_FSR_VERSION"),
     },
     Setting {
         key: "upscaler_sharpening",

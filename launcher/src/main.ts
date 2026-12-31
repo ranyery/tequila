@@ -647,6 +647,9 @@ function getFieldDimState(key: string): DimState {
   if (notForThisGpu(key)) {
     return { disabled: true, offHint: 'Only for AMD Radeon GPUs.' }
   }
+  if (key === 'fsr_version' && (up === 'off' || up === 'dlss' || up === 'xess')) {
+    return { disabled: true, offHint: 'Only when Upscaler is set to FSR or Auto.' }
+  }
   if (key === 'upscaler_sharpener') {
     if (up === 'off' || up === 'fsr' || up === 'xess') {
       return { disabled: true, offHint: 'Only when Upscaler is set to DLSS or Auto (FSR/XeSS handle sharpening).' }

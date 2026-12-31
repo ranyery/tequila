@@ -122,7 +122,7 @@ pub(super) fn page_of_key(key: &str) -> Option<usize> {
         | "screenshot_folder" | "preload_workers" | "adapter" => DISPLAY_PAGE,
 
         // 2. Upscaling
-        "upscaler" | "upscaler_mode" | "upscaler_sharpener" | "upscaler_sharpening" | "dlss_preset"
+        "upscaler" | "upscaler_mode" | "fsr_version" | "upscaler_sharpener" | "upscaler_sharpening" | "dlss_preset"
         | "fsr4_int8" | "frame_generation" | "frame_generator" | "amd_anti_lag2" | "reflex" | "frame_warp"
         | "frame_warp_reach" | "neural_rendering" | "neural_rendering_scale" | "nr_passes"
         | "nr_preset" | "nr_style" | "nr_intensity" | "nr_structure" | "nr_tone" | "nr_skin" | "nr_color_tone" => UPSCALING_PAGE,
@@ -207,7 +207,7 @@ const DISPLAY_ORDER: &[&str] = &[
     "screenshot_folder", "preload_workers", "adapter",
 ];
 const UPSCALING_ORDER: &[&str] = &[
-    "upscaler", "upscaler_mode", "upscaler_sharpener", "upscaler_sharpening", "dlss_preset",
+    "upscaler", "upscaler_mode", "fsr_version", "upscaler_sharpener", "upscaler_sharpening", "dlss_preset",
     "fsr4_int8", "frame_generation", "frame_generator", "amd_anti_lag2", "reflex", "frame_warp",
     "frame_warp_reach", "neural_rendering", "neural_rendering_scale", "nr_passes",
     "nr_preset", "nr_style", "nr_intensity", "nr_structure", "nr_tone", "nr_skin", "nr_color_tone",
@@ -517,6 +517,7 @@ fn status(o: &Shown) -> String {
         Target::Hdr => render::hdr::status(),
         Target::Upscaler => upscaler(o),
         Target::UpscalerScale => settings::drawn_status(),
+        Target::FsrVersion => render::upscaler::fsr_status(),
         Target::FrameGeneration | Target::FrameGenerator => render::generate::status(),
         Target::FrameWarp | Target::FrameWarpReach => render::warp::status(),
         Target::NeuralRendering | Target::NeuralRenderingScale | Target::NrLevel(_) | Target::NrPreset | Target::NrStyle | Target::NrPasses | Target::NrColorTone => render::neural::status(),

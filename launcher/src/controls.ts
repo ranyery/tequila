@@ -1001,6 +1001,7 @@ export const interfaceOverlayFields: string[] = [
 export const upscalingCoreFields: string[] = [
   'upscaler',
   'upscaler_mode',
+  'fsr_version',
   'upscaler_sharpening',
   'upscaler_sharpener',
   'dlssPreset',
@@ -1176,6 +1177,7 @@ export const friendlyDescriptions: Record<string, string> = {
   f10_style: "Tequila: translucent Liquid Glass menu (default). Game: dark monochrome style matching the game's own pause and settings menu. Applies immediately.",
   aspect_ratio: 'Native renderer INI aspect ratio for 2560x1440 (e.g. 21:9 gives 3440x1440). Applies on next launch. The Aspect ratio selector above updates Resolution for both engines.',
   supersampling: 'Renders larger than Resolution and downsamples to fit. Up to 3840x2160 (2560x1440 on Series S). Requires Native; applies on next launch.',
+  fsr_version: 'FSR 3.1 instead of the version AMD\'s library picks for this card (FSR 4 where it can). If the library does not have 3.1, Auto is used. Frame Generation keeps its own version.',
   dlss_preset: 'Native INI override for the DLSS Super Resolution model (K/J/M/L). Changes apply immediately.',
   rr_preset: 'Native INI override for the Ray Reconstruction model (D/E/F). Auto uses preset D.',
   mip_bias: 'Native INI texture LOD bias. Below 0 sharpens textures (may shimmer). Stable tracks the upscaler render scale safely. Applies on next launch.',
@@ -1292,6 +1294,10 @@ export const segmentedTitleControls: Record<string, SegmentedOption[]> = {
   beer_rr: [
     { value: 'off', label: 'Off', matches: ['default', 'off'] },
     { value: 'on', label: 'On' },
+  ],
+  fsr_version: [
+    { value: 'default', label: 'Auto', matches: ['default', 'auto'] },
+    { value: '3.1', label: 'FSR 3.1' },
   ],
   upscaler_sharpener: [
     { value: 'default', label: 'RCAS', matches: ['default', 'rcas'] },

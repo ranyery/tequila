@@ -712,6 +712,7 @@ fn tell(o: &Opt) {
         Target::DlssPreset => crate::render::dlss::ask_model(value.map(|v| v as u32)),
         Target::RrPreset => crate::render::rr::ask_model(value.map_or(0, |v| v as u32)),
         Target::Fsr4Int8 => crate::render::fsr::ask_own(value == Some(1.0)),
+        Target::FsrVersion => crate::render::fsr::ask_3_1(value == Some(3.1)),
         Target::PathTracing => {
             let mode = crate::render::pt::ProfileMode::from_u8(value.unwrap_or_default() as u8);
             if let Err(why) = crate::render::pt::ask_mode(mode as u8) {
@@ -1636,6 +1637,17 @@ mod tests {
 
     fn setting(key: &str) -> &'static Setting {
         SETTINGS.iter().find(|s| s.key == key).unwrap()
+    }
+
+    #[test]
+    fn the_fsr_version_is_auto_unless_3_1_is_asked_for() {
+        let def = setting("fsr_version");
+        assert_eq!((def.target.layer_default(), when_of(def)), (Some("auto"), When::Reset));
+        assert!(file::default_text().contains("fsr_version = default"));
+        for (line, value) in [("", None), ("fsr_version = auto", Some(0.0)), ("fsr_version = 3.1", Some(3.1)), ("fsr_version = 9", None)] {
+            assert_eq!(opt(&mut opts(&format!("[picture]\n{line}")), "fsr_version").value(), value, "{line}");
+        }
+        assert_eq!(["auto", " 3.1 ", "Auto", "4"].map(|text| meant(def, text)), [Some(0.0), Some(3.1), Some(0.0), None]);
     }
 
     #[test]

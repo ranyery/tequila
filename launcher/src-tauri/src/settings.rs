@@ -2409,6 +2409,17 @@ mod tests {
     }
 
     #[test]
+    fn the_fsr_version_is_offered_and_kept_as_written() {
+        let def = definitions().into_iter().find(|def| def.key == "fsr_version").unwrap();
+        assert_eq!((def.choices, def.default_detail, def.launch_only), (vec!["auto", "3.1"], Some("auto"), false));
+        let temp = tempfile::tempdir().unwrap();
+        let edits = Values::from([("fsr_version".into(), "3.1".into())]);
+        assert_eq!(save(temp.path(), &edits).unwrap(), edits);
+        assert_eq!(load(temp.path()).unwrap(), edits);
+        assert!(!valid_choice("fsr_version", "9"));
+    }
+
+    #[test]
     fn newly_added_native_settings_round_trip() {
         let temp = tempfile::tempdir().unwrap();
         let edits: Values = [

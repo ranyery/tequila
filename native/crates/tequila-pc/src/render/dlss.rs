@@ -578,7 +578,7 @@ extern "system" fn create(context: *mut usize, desc: *const u8, _memory: usize) 
         if matches!(who, Who::Fsr | Who::Xess) {
             let device = super::card::get().map(|card| card.device.clone()).ok_or("there is no card".to_owned());
             let made = device.and_then(|device| match who {
-                Who::Fsr => fsr::Context::new(&device, desc).map(Other::Fsr),
+                Who::Fsr => fsr::Context::new(&device, desc, upscaler::fsr_3_1()).map(Other::Fsr),
                 _ => xess::Context::new(&device, asked.flags, asked.most, [field(desc, 0x1C), field(desc, 0x20)]).map(Other::Xess),
             });
             match made {

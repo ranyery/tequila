@@ -92,7 +92,7 @@ impl Opt {
             When::Now | When::Reset if !live && self.def.target.in_block() => {
                 When::Start("no hook of the condition of the settings manager's update")
             }
-            When::Reset if matches!(self.def.target, Target::Upscaler | Target::UpscalerScale) && !larp_gpu::dlss::live() => {
+            When::Reset if matches!(self.def.target, Target::Upscaler | Target::UpscalerScale | Target::FsrVersion) && !larp_gpu::dlss::live() => {
                 When::Start("none of DLSS, FSR and XeSS is there, or no hook of the title's frame reset")
             }
             w @ (When::Now | When::Reset) if matches!(self.def.target, Target::FrameGenerator | Target::FrameGeneration) => {
@@ -382,7 +382,7 @@ fn env_value(s: &Setting, text: &str) -> Option<f64> {
             _ => None,
         },
         // One of the option's own values, by its text.
-        Target::Reflex => s.choices.iter().find(|c| c.text.eq_ignore_ascii_case(text.trim())).map(|c| c.value),
+        Target::Reflex | Target::FsrVersion => s.choices.iter().find(|c| c.text.eq_ignore_ascii_case(text.trim())).map(|c| c.value),
         // `frame_warp` is intentionally settings-only (`env: None`).
         Target::FrameWarp => None,
         // Degrees, using the exact same parse + clamp policy as `larp_gpu::framewarp`.
@@ -489,6 +489,7 @@ fn ours(target: Target, value: Option<f64>) {
         }
         Target::Upscaler => larp_gpu::dlss::ask_upscaler(value.map(|v| v as u32)),
         Target::UpscalerScale => larp_gpu::dlss::ask_scale(value),
+        Target::FsrVersion => larp_gpu::dlss::ask_fsr_3_1(value == Some(3.1)),
         Target::Sharpening => larp_gpu::sharpen::ask(value.unwrap_or(0.2)),
         Target::Sharpener => larp_gpu::sharpen::ask_mode(value.unwrap_or(0.0) as u32),
         Target::RayReconstruction => {
@@ -587,7 +588,7 @@ fn ours_status(def: &Setting) -> String {
         Target::Reflex => larp_gpu::reflex::status(),
         Target::FrameWarp | Target::FrameWarpReach => larp_gpu::framewarp::status(),
         Target::FrameGeneration | Target::FrameGenerator => frame_generation_status(),
-        Target::Upscaler | Target::UpscalerScale => larp_gpu::dlss::status(),
+        Target::Upscaler | Target::UpscalerScale | Target::FsrVersion => larp_gpu::dlss::status(),
         Target::Sharpening | Target::Sharpener => larp_gpu::sharpen::status(),
         Target::RayReconstruction => larp_gpu::rr::status(),
         Target::BeerRr => larp_gpu::rrraw::status(),
@@ -1100,6 +1101,7 @@ unsafe fn get(block: *const u8, target: Target) -> Option<f64> {
                 read(block, height_at, Kind::U32) as u32,
             )),
             Target::UpscalerScale
+            | Target::FsrVersion
             | Target::Reflex
             | Target::FrameWarp
             | Target::FrameWarpReach
@@ -1156,6 +1158,7 @@ unsafe fn put(block: *mut u8, target: Target, v: f64) {
                 write(block, height_at, Kind::U32, f64::from(h));
             }
             Target::UpscalerScale
+            | Target::FsrVersion
             | Target::Reflex
             | Target::FrameWarp
             | Target::FrameWarpReach
@@ -2808,6 +2811,20 @@ mod tests {
         let upscaler = SETTINGS.iter().find(|d| d.target == Target::Upscaler).unwrap();
         assert_eq!(env_value(upscaler, "0"), Some(0.0));
         assert_eq!(env_value(upscaler, "3"), Some(3.0));
+        let version = SETTINGS.iter().find(|d| d.target == Target::FsrVersion).unwrap();
+        for (text, value) in [("auto", Some(0.0)), (" Auto ", Some(0.0)), ("3.1", Some(3.1)), ("4", None), ("", None)] {
+            assert_eq!(env_value(version, text), value, "LARP_FSR_VERSION={text}");
+        }
+    }
+
+    #[test]
+    fn the_fsr_version_of_the_file_is_read_and_an_unknown_one_is_left() {
+        for (line, value) in [("", None), ("fsr_version = default", None), ("fsr_version = auto", Some(0.0)), ("fsr_version = 3.1", Some(3.1)), ("fsr_version = 9", None)] {
+            let mut opts = options(Path::new("settings.ini"), &file::File::parse(line));
+            let version = opts.iter_mut().find(|o| o.def.key == "fsr_version").unwrap();
+            version.env = None;
+            assert_eq!(version.written(), value, "{line}");
+        }
     }
 
     #[test]

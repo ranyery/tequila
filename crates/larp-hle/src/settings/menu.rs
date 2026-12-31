@@ -290,7 +290,7 @@ fn category_of_key(key: &str) -> Option<usize> {
         // Display
         "resolution" | "display_mode" | "frame_rate" | "sync_interval" | "scaling_mode" => DISPLAY_PAGE,
         // Upscaling
-        "upscaler" | "upscaler_mode" | "upscaler_sharpener" | "upscaler_sharpening"
+        "upscaler" | "upscaler_mode" | "fsr_version" | "upscaler_sharpener" | "upscaler_sharpening"
         | "frame_generation" | "frame_generator" | "reflex" | "frame_warp" | "frame_warp_reach"
         | "neural_rendering" | "neural_rendering_scale" | "nr_intensity" | "nr_structure"
         | "nr_tone" | "nr_skin" | "nr_preset" | "nr_style" => UPSCALING_PAGE,

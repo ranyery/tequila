@@ -57,6 +57,8 @@ pub(super) fn any() -> bool {
 struct Choice {
     who: Who,
     part: u32,
+    /// FSR 3.1 in the place of the version AMD's library picks. Only ever with FSR.
+    three: bool,
 }
 
 /// How much is drawn if nothing is said.
@@ -126,7 +128,8 @@ fn meant(which: u32, there: impl Fn(Who) -> bool) -> Who {
 
 fn asked() -> Choice {
     let who = super::raw::held_by(meant(ASKED.load(Relaxed), Who::there));
-    Choice { who, part: if who == Who::Own { crate::scale::wished() } else { ASKED_PART.load(Relaxed) } }
+    let part = if who == Who::Own { crate::scale::wished() } else { ASKED_PART.load(Relaxed) };
+    Choice { who, part, three: who == Who::Fsr && super::fsr::asked_3_1() }
 }
 
 /// Who does it if it goes as the player wishes.
@@ -160,7 +163,7 @@ static DRAWN: AtomicU32 = AtomicU32::new(0);
 
 impl std::fmt::Display for Choice {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-        write!(f, "{}, the engine draws {:.3} of the output's width and height", self.who.name(), f32::from_bits(self.part))
+        write!(f, "{}{}, the engine draws {:.3} of the output's width and height", self.who.name(), if self.three { " 3.1" } else { "" }, f32::from_bits(self.part))
     }
 }
 
@@ -182,6 +185,22 @@ pub(crate) fn own_part() -> u32 {
     if taken.who == Who::Own { taken.part } else { crate::scale::wished() }
 }
 
+/// Whether FSR is to be 3.1 now.
+pub(super) fn fsr_3_1() -> bool {
+    taken().three
+}
+
+/// For the menu: which version of FSR works, and whether that is the one that was asked for.
+pub(crate) fn fsr_status() -> String {
+    let Some(now) = (*held(&TAKEN)).filter(|now| now.who == Who::Fsr) else { return String::new() };
+    super::fsr::version().map(|version| said_of_fsr(&version, now.three)).unwrap_or_default()
+}
+
+fn said_of_fsr(version: &str, three: bool) -> String {
+    let not = if three && !version.starts_with("3.1") { " FSR 3.1 is not to be had here." } else { "" };
+    format!("Runs now: FSR {version}.{not}")
+}
+
 /// Who does it now.
 pub(crate) fn who() -> Who {
     taken().who
@@ -189,7 +208,7 @@ pub(crate) fn who() -> Who {
 
 /// Which one in the place of the engine's own it has, and the size it draws in for a picture so large (none: its own, or nobody has asked yet).
 pub(super) fn draws_for([width, height]: [u32; 2]) -> Option<(&'static str, [u32; 2])> {
-    let Choice { who, part } = (*held(&TAKEN)).filter(|taken| taken.who != Who::Own)?;
+    let Choice { who, part, .. } = (*held(&TAKEN)).filter(|taken| taken.who != Who::Own)?;
     Some((who.name(), drawn(who, [width, height].map(|n| n as i32), f32::from_bits(part)).map(|n| n as u32)))
 }
 
@@ -293,7 +312,7 @@ extern "system" fn size(fsr: usize, width: *mut i32, height: *mut i32, of_width:
     // SAFETY: the function whose place this took, called as it was.
     let engine: extern "system" fn(usize, *mut i32, *mut i32, i32, i32) -> i32 = unsafe { std::mem::transmute(SIZE.load(Acquire)) };
     let said = engine(fsr, width, height, of_width, of_height);
-    let Choice { who, part } = taken();
+    let Choice { who, part, .. } = taken();
     if who == Who::Own {
         return said;
     }
@@ -431,8 +450,20 @@ mod tests {
     }
 
     #[test]
+    fn the_version_of_fsr_is_a_wish_of_its_own() {
+        let fsr = |three| Choice { who: Who::Fsr, part: PART.to_bits(), three };
+        // (Another choice than the one taken is what a reset is asked for.)
+        assert_ne!(fsr(true), fsr(false));
+        assert!(fsr(true).to_string().starts_with("FSR 3.1, the engine draws 0.667"));
+        assert!(fsr(false).to_string().starts_with("FSR, the engine draws 0.667"));
+        assert_eq!(said_of_fsr("3.1.5", true), "Runs now: FSR 3.1.5.");
+        assert_eq!(said_of_fsr("4.1.0", false), "Runs now: FSR 4.1.0.");
+        assert_eq!(said_of_fsr("4.1.0", true), "Runs now: FSR 4.1.0. FSR 3.1 is not to be had here.");
+    }
+
+    #[test]
     fn a_wish_has_to_stand_for_a_while() {
-        let [one, other] = [1.0f32, 0.5].map(|part| Choice { who: Who::Dlss, part: part.to_bits() });
+        let [one, other] = [1.0f32, 0.5].map(|part| Choice { who: Who::Dlss, part: part.to_bits(), three: false });
         let (mut since, start) = (None, Instant::now());
         let at = |ms| start + Duration::from_millis(ms);
         let steps = [(one, 0), (one, 1199), (other, 1200), (other, 2300), (other, 2400), (one, 2500)];
