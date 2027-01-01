@@ -1790,6 +1790,7 @@ export default {
   "This mod is being installed already": "该模组正在安装中",
   "This mod is not installed": "该模组尚未安装",
   "This page lists no file that Tequila can install.": "此页面没有 Tequila 可以安装的文件。",
+  "This version was not released on its own. Its changes are in the next one.": "此版本未单独发布，其更改包含在下一个版本中。",
   "Time played": "已游玩时间",
   "Tinted shadows of see-through surfaces.": "半透明表面投射的带色阴影。",
   "Toggle OptiScaler + dlssg-to-xefg MFG": "切换 OptiScaler + dlssg-to-xefg MFG",

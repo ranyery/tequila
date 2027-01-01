@@ -1788,6 +1788,7 @@ export default {
   "This mod is being installed already": "Este mod já está a ser instalado",
   "This mod is not installed": "Este mod não está instalado",
   "This page lists no file that Tequila can install.": "Esta página não tem nenhum ficheiro que o Tequila possa instalar.",
+  "This version was not released on its own. Its changes are in the next one.": "Esta versão não foi lançada em separado. As suas alterações estão na seguinte.",
   "Time played": "Tempo jogado",
   "Tinted shadows of see-through surfaces.": "Sombras coloridas das superfícies translúcidas.",
   "Toggle OptiScaler + dlssg-to-xefg MFG": "Alternar OptiScaler + dlssg-to-xefg MFG",

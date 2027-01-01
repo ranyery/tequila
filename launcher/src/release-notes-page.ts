@@ -182,6 +182,11 @@ export function createReleaseNotesPage(host: ReleaseNotesHost): ReleaseNotesPage
     }
     sheet.append(head)
 
+    // (A candidate without a page may only not be known yet, and so may this build.)
+    if (!note.url && !note.candidate && !note.isCurrent) {
+      sheet.append(make('p', 'notes-remark', 'This version was not released on its own. Its changes are in the next one.'))
+    }
+
     // The notes are written in English, whatever the launcher's language is.
     const body = make('div', 'notes-body')
     body.dataset.noI18n = ''

@@ -2101,6 +2101,7 @@ export default {
   "This settings file has invalid launch options": "Este arquivo de configurações tem opções de inicialização inválidas",
   "This settings file has too many entries": "Este arquivo de configurações tem itens demais",
   "This source is no longer there": "Esta fonte não existe mais",
+  "This version was not released on its own. Its changes are in the next one.": "Esta versão não foi lançada separadamente. As mudanças dela estão na seguinte.",
   "Time played": "Tempo jogado",
   "Tinted shadows of see-through surfaces.": "Sombras coloridas de superfícies translúcidas.",
   "Toggle OptiScaler + dlssg-to-xefg MFG": "Ativar ou desativar OptiScaler + dlssg-to-xefg MFG",

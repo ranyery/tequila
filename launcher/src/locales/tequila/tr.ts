@@ -1788,6 +1788,7 @@ export default {
   "This mod is being installed already": "Bu mod zaten kuruluyor",
   "This mod is not installed": "Bu mod kurulu değil",
   "This page lists no file that Tequila can install.": "Bu sayfada Tequila'nın yükleyebileceği bir dosya yok.",
+  "This version was not released on its own. Its changes are in the next one.": "Bu sürüm ayrı olarak yayımlanmadı. Değişiklikleri bir sonraki sürümdedir.",
   "Time played": "Oynanan süre",
   "Tinted shadows of see-through surfaces.": "Yarı saydam yüzeylerin renkli gölgeleri.",
   "Toggle OptiScaler + dlssg-to-xefg MFG": "OptiScaler + dlssg-to-xefg MFG'yi aç/kapat",

@@ -1788,6 +1788,7 @@ export default {
   "This mod is being installed already": "이 모드는 이미 설치 중입니다",
   "This mod is not installed": "이 모드는 설치되어 있지 않습니다",
   "This page lists no file that Tequila can install.": "이 페이지에는 Tequila가 설치할 수 있는 파일이 없습니다.",
+  "This version was not released on its own. Its changes are in the next one.": "이 버전은 따로 출시되지 않았습니다. 변경 사항은 다음 버전에 포함되어 있습니다.",
   "Time played": "플레이 시간",
   "Tinted shadows of see-through surfaces.": "색이 비치는 투과 표면의 틴트 그림자 사용 여부입니다.",
   "Toggle OptiScaler + dlssg-to-xefg MFG": "OptiScaler + dlssg-to-xefg MFG 전환",

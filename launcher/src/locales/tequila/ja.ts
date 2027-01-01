@@ -1788,6 +1788,7 @@ export default {
   "This mod is being installed already": "この MOD はすでにインストール中です",
   "This mod is not installed": "この MOD はインストールされていません",
   "This page lists no file that Tequila can install.": "このページにはTequilaがインストールできるファイルがありません。",
+  "This version was not released on its own. Its changes are in the next one.": "このバージョンは単独では公開されていません。変更内容は次のバージョンに含まれています。",
   "Time played": "プレイ時間",
   "Tinted shadows of see-through surfaces.": "透ける表面の色付きの影。",
   "Toggle OptiScaler + dlssg-to-xefg MFG": "OptiScaler + dlssg-to-xefg MFG を切り替え",

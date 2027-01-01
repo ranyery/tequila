@@ -16,6 +16,8 @@ use crate::{
 };
 
 const CHANGELOG: &str = include_str!("../../../CHANGELOG.md");
+/// Versions of the changelog that never had a release of their own.
+const NOT_PUBLISHED: [&str; 1] = ["1.0.1"];
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -103,7 +105,7 @@ fn sections(changelog: &str) -> Vec<(SemVer, ReleaseNote)> {
         let Some((version, date, title)) = heading(text) else { continue };
         // Full versions are on the official page, but for one that was skipped ([`merge`]). Candidates may be elsewhere:
         // GitHub's own list says where.
-        let url = match version.contains('-') {
+        let url = match version.contains('-') || NOT_PUBLISHED.contains(&version) {
             true => String::new(),
             false => format!("https://github.com/{OFFICIAL_REPO}/releases/tag/v{version}"),
         };
@@ -263,6 +265,9 @@ mod tests {
         for note in &notes.notes {
             assert!(!note.body.is_empty() && note.date.len() == 10, "{}", note.version);
             assert!(!note.body.contains("\n## "), "{}", note.version);
+            // No page that is not there, also as long as GitHub has not been asked.
+            let published = !note.candidate && !NOT_PUBLISHED.contains(&note.version.as_str());
+            assert_eq!(!note.url.is_empty(), published, "{}", note.version);
         }
         assert!(notes.notes.windows(2).all(|w| parse_semver(&w[0].version) > parse_semver(&w[1].version)));
         assert!(notes.notes.iter().any(|n| n.is_current && n.is_new), "CHANGELOG.md has no section for {CURRENT_VERSION}");
