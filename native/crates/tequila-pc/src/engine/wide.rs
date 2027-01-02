@@ -53,6 +53,13 @@ pub fn plane() -> Option<(u32, u32)> {
     PLANE.get().copied()
 }
 
+/// The size the interface is laid out in, once [`install`] has been: that of the plane, or less where that is [`drawn`] larger.
+static LAYOUT: OnceLock<(u32, u32)> = OnceLock::new();
+
+pub fn layout() -> Option<(u32, u32)> {
+    LAYOUT.get().copied()
+}
+
 /// What is to be done for a picture of this size, if anything.
 fn wanted(width: u32, height: u32, said: Option<bool>, file: Option<&Options>) -> Option<Options> {
     let listed = larp_game::settings::title_lists(width, height);
@@ -72,14 +79,17 @@ fn wanted(width: u32, height: u32, said: Option<bool>, file: Option<&Options>) -
 pub unsafe fn install(base: usize, width: u32, height: u32) -> Result<bool, String> {
     let Some(o) = wanted(width, height, said(), from_file()) else { return Ok(false) };
     // SAFETY: by contract.
-    let plane = unsafe { put(base, o) }?;
+    let (ui, plane) = unsafe { put(base, o) }?;
+    let _ = LAYOUT.set(ui);
     let _ = PLANE.set(plane);
     Ok(true)
 }
 
+/// Gives the size the interface is laid out in, and that of the plane it is drawn into.
+///
 /// # Safety
 /// As [`install`].
-unsafe fn put(base: usize, mut o: Options) -> Result<(u32, u32), String> {
+unsafe fn put(base: usize, mut o: Options) -> Result<((u32, u32), (u32, u32)), String> {
     // SAFETY: by contract; every place is in the program, or in the memory of ours beside it.
     let read = |rva: usize, n: usize| Some(unsafe { std::slice::from_raw_parts(base.wrapping_add(rva) as *const u8, n) }.to_vec());
     let (width, height) = o.res.ok_or("no size")?;
@@ -105,7 +115,7 @@ unsafe fn put(base: usize, mut o: Options) -> Result<(u32, u32), String> {
     }
     let drawn_at = if plane == ui { String::new() } else { format!(" and drawn at {}x{}", plane.0, plane.1) };
     tracing::info!("the engine: {width}x{height} is made one of its sizes ({} changes); its interface is laid out for {}x{}{drawn_at}", all.len(), ui.0, ui.1);
-    Ok(plane)
+    Ok((ui, plane))
 }
 
 const PRESET_TABLE: usize = 0x615C0C0; // 5 entries of (w, h, fps, 1)
@@ -859,10 +869,10 @@ fn offsets(v: &[usize]) -> String {
 mod tests {
     use super::*;
 
-    const SIZES: [(u32, u32); 25] = [
+    const SIZES: [(u32, u32); 26] = [
         (1280, 800), (1280, 960), (1440, 900), (1440, 1080), (1600, 900), (1600, 1200), (1680, 1050), (1920, 800), (1920, 1200), (2160, 1440),
         (2560, 1080), (2560, 1600), (2880, 1800), (2880, 1920), (3440, 1440), (3840, 1080), (3840, 1200), (3840, 1600), (3840, 2400), (5120, 1440),
-        (5120, 2160), (4500, 3000), (5120, 2880), (6016, 3384), (7680, 4320),
+        (5120, 2160), (4500, 3000), (5120, 2880), (6016, 3384), (7680, 4320), (7680, 3200),
     ];
 
     fn of(w: u32, h: u32) -> Options {
@@ -906,6 +916,7 @@ mod tests {
         for (res, k, ui) in [
             ((6016, 3384), 2160.0 / 3384.0, (3840, 2160)), ((5120, 2880), 0.75, (3840, 2160)), ((7680, 4320), 0.5, (3840, 2160)),
             ((4500, 3000), 3840.0 / 4500.0, (3840, 2560)), ((7680, 3000), 0.72, (5530, 2160)),
+            ((7680, 3200), 0.675, (5184, 2160)),
         ] {
             assert_eq!(hud_k(&of(res, None)), Some(k), "{res:?}");
             assert_eq!(ui_size(&of(res, None)), Some(ui), "{res:?}");
@@ -1115,12 +1126,12 @@ mod tests {
                     super::super::threads::recording_threads(laid.base);
                     super::super::install(laid.base).unwrap();
                 }
-                let plane = put(laid.base, o).unwrap_or_else(|why| panic!("{w}x{h}: {why}"));
+                let (ui, plane) = put(laid.base, o).unwrap_or_else(|why| panic!("{w}x{h}: {why}"));
                 super::super::finish(laid.base, &laid.info);
-                println!("{w}x{h}: {plane:?}");
+                println!("{w}x{h}: the interface {ui:?} in {plane:?}");
                 assert!(plane.0 >= w && plane.1 >= h, "the pause map's pictures are at least as large as the picture");
                 let wide = larp_wide::wide((w, h));
-                let parts = super::super::wide_interface::put(laid.base, (w, h), plane, i % 2 == 0);
+                let parts = super::super::wide_interface::put(laid.base, (w, h), ui, i % 2 == 0);
                 assert_eq!(!parts.is_empty(), wide);
                 parts.iter().for_each(|(part, done)| assert_eq!(done, &Ok(()), "{w}x{h}: {part}"));
                 assert_eq!(super::super::hud_width::is_in(laid.base), wide, "{w}x{h}");
